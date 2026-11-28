@@ -2900,6 +2900,8 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     self.mandibularCurveInstructionsEventsObserversList = []
     self.resectedMandibleAndObserver = []
     self.planeNodeAndObserver = []
+    self.mandiblePlanePlacementObserversList = []
+    self.colorIndexBeforeAndOfMandiblePlaneBeingPlaced = []
     # self.mandibleCurveModifiedObserver = 0 # TODO: could be implemented on the future
     self.interCondylarBeamLineControlPointDefinedObserver = 0
     self.interCondylarBeamLineControlPointEndInteractionObserver = 0
@@ -3824,6 +3826,17 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
   def addCutPlane(self):
     parameterNode = self.getParameterNode()
 
+    # a mandible plane that is still waiting for its first point is replaced by the new one
+    if len(self.planeNodeAndObserver) != 0:
+      notPlacedPlaneNode = self.planeNodeAndObserver[0]
+      colorIndexBeforeThePlane, colorIndexOfThePlane = self.colorIndexBeforeAndOfMandiblePlaneBeingPlaced
+      self.removeMandiblePlanePlacementObservers()
+      self.removeMandiblePlaneIfItHasNoDefinedControlPoints(
+        notPlacedPlaneNode,
+        colorIndexBeforeThePlane,
+        colorIndexOfThePlane
+      )
+
     colorIndexStr = parameterNode.GetParameter("colorIndex")
     if colorIndexStr != "":
       colorIndex = int(colorIndexStr) + 1
@@ -3831,6 +3844,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     else:
       colorIndex = 0
       parameterNode.SetParameter("colorIndex", str(colorIndex))
+    self.colorIndexBeforeAndOfMandiblePlaneBeingPlaced = [colorIndexStr, str(colorIndex)]
 
     planeNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsPlaneNode")
     planeNode.SetName("temp")
@@ -3872,7 +3886,74 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     slicer.modules.markups.logic().SetActiveListID(planeNode)
     interactionNode = slicer.mrmlScene.GetNodeByID("vtkMRMLInteractionNodeSingleton")
     interactionNode.SwitchToSinglePlaceMode()
-  
+
+    # if the placement ends before the first point is placed (e.g. right-click on the view) the empty plane is removed
+    selectionNode = slicer.app.applicationLogic().GetSelectionNode()
+    self.mandiblePlanePlacementObserversList = [
+      [
+        interactionNode,
+        interactionNode.AddObserver(
+          slicer.vtkMRMLInteractionNode.InteractionModeChangedEvent,
+          self.onMandiblePlanePlacementInteractionChanged
+        )
+      ],
+      [
+        selectionNode,
+        selectionNode.AddObserver(
+          slicer.vtkMRMLSelectionNode.ActivePlaceNodeIDChangedEvent,
+          self.onMandiblePlanePlacementInteractionChanged
+        )
+      ],
+    ]
+
+  def onMandiblePlanePlacementInteractionChanged(self,caller=None,event=None):
+    if len(self.planeNodeAndObserver) == 0:
+      return
+
+    planeNode = self.planeNodeAndObserver[0]
+    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+    selectionNode = slicer.app.applicationLogic().GetSelectionNode()
+    planeIsStillBeingPlaced = (
+      interactionNode.GetCurrentInteractionMode() == slicer.vtkMRMLInteractionNode.Place and
+      selectionNode.GetActivePlaceNodeID() == planeNode.GetID()
+    )
+    if planeIsStillBeingPlaced:
+      return
+
+    colorIndexBeforeThePlane, colorIndexOfThePlane = self.colorIndexBeforeAndOfMandiblePlaneBeingPlaced
+    self.removeMandiblePlanePlacementObservers()
+    # the markups widget that ended the placement may still be using the plane, so it is removed after this event
+    qt.QTimer.singleShot(
+      0,
+      lambda: self.removeMandiblePlaneIfItHasNoDefinedControlPoints(
+        planeNode,
+        colorIndexBeforeThePlane,
+        colorIndexOfThePlane
+      )
+    )
+
+  def removeMandiblePlanePlacementObservers(self):
+    if len(self.planeNodeAndObserver) != 0:
+      self.planeNodeAndObserver[0].RemoveObserver(self.planeNodeAndObserver[1])
+      self.planeNodeAndObserver = []
+
+    for observedNode, observer in self.mandiblePlanePlacementObserversList:
+      observedNode.RemoveObserver(observer)
+    self.mandiblePlanePlacementObserversList = []
+    self.colorIndexBeforeAndOfMandiblePlaneBeingPlaced = []
+
+  def removeMandiblePlaneIfItHasNoDefinedControlPoints(self,planeNode,colorIndexBeforeThePlane,colorIndexOfThePlane):
+    if not slicer.mrmlScene.IsNodePresent(planeNode):
+      return
+    if planeNode.GetNumberOfDefinedControlPoints() != 0:
+      return
+    slicer.mrmlScene.RemoveNode(planeNode)
+
+    # the plane was never placed, so the next plane gets its color (unless another plane was added after it)
+    parameterNode = self.getParameterNode()
+    if parameterNode.GetParameter("colorIndex") == colorIndexOfThePlane:
+      parameterNode.SetParameter("colorIndex", colorIndexBeforeThePlane)
+
   def removeCutPlane(self):
     mandibularPlanesList = createListFromFolderName("Mandibular planes")
 
@@ -5943,8 +6024,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     mandiblePlaneStraightX = mandiblePlaneStraightX/np.linalg.norm(mandiblePlaneStraightX)
     dx = 25#Numbers choosen so the planes are visible enough
     dy = 25
-    self.planeNodeAndObserver[0].RemoveObserver(self.planeNodeAndObserver[1])
-    self.planeNodeAndObserver = []
+    self.removeMandiblePlanePlacementObservers()
     planeNode.SetNormal(mandiblePlaneStraightZ)
     planeNode.SetNthControlPointPosition(0,mandiblePlaneStraightOrigin)
     planeNode.SetNthControlPointPosition(1,mandiblePlaneStraightOrigin + mandiblePlaneStraightX*dx)
@@ -8574,6 +8654,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     self.section_SetMandibularCurve()
     self.section_SetVirtualSurgicalPlanParameters()
     self.section_AddMandiblePlanes()
+    self.section_CancelAddingMandiblePlanesAndVerifyNoEmptyPlaneIsLeft()
     self.section_MoveMandiblePlanesAndUpdateVirtualSurgicalPlan()
     self.section_LastVirtualSurgicalPlanUpdate()
     self.section_CenterFibulaLineWithAndWithoutFibulaNormalizationAndVerifyTheyMatch()
@@ -9332,6 +9413,105 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     })
 
     self.delayDisplay("AddMandiblePlanes test successful")
+
+  def section_CancelAddingMandiblePlanesAndVerifyNoEmptyPlaneIsLeft(self):
+    self.delayDisplay("Starting the CancelAddingMandiblePlanesAndVerifyNoEmptyPlaneIsLeft test")
+
+    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+    parameterNode = self.logicBRP.getParameterNode()
+    mandibularPlanesNamesAtStart = [
+      planeNode.GetName() for planeNode in createListFromFolderName("Mandibular planes")
+    ]
+    colorIndexAtStart = parameterNode.GetParameter("colorIndex")
+
+    def getMandibularPlanesNames():
+      return [
+        planeNode.GetName() for planeNode in slicer.util.getNodesByClass("vtkMRMLMarkupsPlaneNode")
+        if planeNode.GetAttribute("isMandibularPlane") == "True"
+      ]
+
+    def assertNoMandiblePlaneIsLeftAfterCancelling():
+      self.assertEqual(
+        interactionNode.GetCurrentInteractionMode(),
+        slicer.vtkMRMLInteractionNode.ViewTransform
+      )
+      self.assertEqual(
+        getMandibularPlanesNames(),
+        mandibularPlanesNamesAtStart
+      )
+      self.assertEqual(
+        parameterNode.GetParameter("colorIndex"),
+        colorIndexAtStart
+      )
+      self.assertEqual(len(self.logicBRP.planeNodeAndObserver), 0)
+      self.assertEqual(len(self.logicBRP.mandiblePlanePlacementObserversList), 0)
+
+    # the mandible view is maximized so the right-clicks can only land on it
+    mandibleViewNode = slicer.mrmlScene.GetNodeByID(slicer.MANDIBLE_VIEW_ID)
+    layoutNode = slicer.app.layoutManager().layoutLogic().GetLayoutNode()
+    layoutNode.AddMaximizedViewNode(mandibleViewNode)
+    slicer.app.processEvents()
+    mandibleView = None
+    layoutManager = slicer.app.layoutManager()
+    for i in range(layoutManager.threeDViewCount):
+      threeDWidget = layoutManager.threeDWidget(i)
+      if threeDWidget.mrmlViewNode().GetID() == slicer.MANDIBLE_VIEW_ID:
+        mandibleView = threeDWidget.threeDView()
+    self.assertIsNotNone(mandibleView)
+
+    def rightClickOnTheMandibleView():
+      mandibleViewInteractor = mandibleView.interactor()
+      mandibleViewSize = mandibleView.renderWindow().GetSize()
+      mandibleViewCenter = [mandibleViewSize[0]//2, mandibleViewSize[1]//2]
+      for eventName, position in [
+        ["MouseMoveEvent", [mandibleViewCenter[0] + 1, mandibleViewCenter[1]]],
+        ["MouseMoveEvent", mandibleViewCenter],
+        ["RightButtonPressEvent", mandibleViewCenter],
+        ["RightButtonReleaseEvent", mandibleViewCenter],
+      ]:
+        mandibleViewInteractor.SetEventPosition(position[0], position[1])
+        mandibleViewInteractor.InvokeEvent(eventName)
+        slicer.app.processEvents()
+      # the not placed plane is removed after the right-click event
+      slicer.app.processEvents()
+
+    # right-click on the mandible view before placing the first point of the plane
+    self.widgetBRP.ui.addCutPlaneButton.click()
+    slicer.app.processEvents()
+    self.assertEqual(
+      interactionNode.GetCurrentInteractionMode(),
+      slicer.vtkMRMLInteractionNode.Place
+    )
+    self.assertEqual(
+      len(getMandibularPlanesNames()),
+      len(mandibularPlanesNamesAtStart) + 1
+    )
+    rightClickOnTheMandibleView()
+    assertNoMandiblePlaneIsLeftAfterCancelling()
+
+    # click the add button twice, the first plane is replaced by the second one
+    self.widgetBRP.ui.addCutPlaneButton.click()
+    slicer.app.processEvents()
+    self.widgetBRP.ui.addCutPlaneButton.click()
+    slicer.app.processEvents()
+    self.assertEqual(
+      len(getMandibularPlanesNames()),
+      len(mandibularPlanesNamesAtStart) + 1
+    )
+    rightClickOnTheMandibleView()
+    assertNoMandiblePlaneIsLeftAfterCancelling()
+
+    # leave the placement mode from the mouse mode toolbar
+    self.widgetBRP.ui.addCutPlaneButton.click()
+    slicer.app.processEvents()
+    interactionNode.SwitchToViewTransformMode()
+    slicer.app.processEvents()
+    assertNoMandiblePlaneIsLeftAfterCancelling()
+
+    layoutNode.RemoveMaximizedViewNode(mandibleViewNode)
+    slicer.app.processEvents()
+
+    self.delayDisplay("CancelAddingMandiblePlanesAndVerifyNoEmptyPlaneIsLeft test successful")
 
   def section_MoveMandiblePlanesAndUpdateVirtualSurgicalPlan(self):
     self.delayDisplay("Starting the MoveMandiblePlanesAndUpdateVirtualSurgicalPlan test")
