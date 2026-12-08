@@ -4046,9 +4046,6 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
   def updateLeftSideMandibleGuideBaseModel(self):
     parameterNode = self.getParameterNode()
     leftSideMandibleGuideBaseCurve = self.getLeftSideMandibleGuideBaseCurve()
-    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
-    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
-    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
 
     leftSideMandibleGuideBaseModel = parameterNode.GetNodeReference("leftSideMandibleGuideBaseModel")
     if leftSideMandibleGuideBaseModel is None:
@@ -4062,69 +4059,17 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       moveNodeToFolder(leftSideMandibleGuideBaseModel, getFolder("BoneReconstructionPlanner"))
       parameterNode.SetNodeReferenceID("leftSideMandibleGuideBaseModel", leftSideMandibleGuideBaseModel.GetID())
 
-    # Extract the patch of the mandible surface enclosed by the closed curve using a dynamic modeler Curve cut
-    curveCutModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalLeftSideMandibleGuideBaseCurveCutModel")
-    curveCutModel.CreateDefaultDisplayNodes()
-    curveCutModel.GetDisplayNode().SetVisibility(False)
-
-    dynamicModelerNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLDynamicModelerNode")
-    dynamicModelerNode.SetToolName("Curve cut")
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputModel", mandibleModelNode.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputCurve", leftSideMandibleGuideBaseCurve.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.OutputInside", curveCutModel.GetID())
-    dynamicModelerNode.SetAttribute("CurveCut.StraightCut", "1")
-    slicer.modules.dynamicmodeler.logic().RunDynamicModelerTool(dynamicModelerNode)
-
-    curveCutPolyData = curveCutModel.GetPolyData()
-    if curveCutPolyData is None or curveCutPolyData.GetNumberOfPoints() == 0:
-      slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-      slicer.mrmlScene.RemoveNode(curveCutModel)
+    guideBasePolyData = self.createMandibleGuideBasePolyDataFromCurve(leftSideMandibleGuideBaseCurve)
+    if guideBasePolyData is None:
       return
 
-    # Compute the average normal of the curve-cut patch
-    curveCutModel.SetAndObservePolyData(calculateNormals(curveCutModel.GetPolyData()))
-    normalsArray = slicer.util.arrayFromModelPointData(curveCutModel, 'Normals')
-    averageNormal = np.mean(normalsArray, axis=0)
-    averageNormal = averageNormal/np.linalg.norm(averageNormal)
-
-    # Force the extrusion to point outward (away from the mandible), not into the bone.
-    # AutoOrientNormals is unreliable on open patches, so the sign of the averaged normal
-    # cannot be trusted; determine the outward direction geometrically instead.
-    outwardDirection = getCentroid(curveCutModel) - getCentroid(mandibleModelNode)
-    if np.dot(averageNormal, outwardDirection) < 0:
-      averageNormal = -averageNormal
-
-    # With a margin, extrude the patch of the mandible surface grown by the margin instead,
-    # so the bone touching face of the guide base stays separated from the bone
-    polyDataToExtrude = curveCutModel.GetPolyData()
-    if mandibleGuidebaseMargin > 0:
-      polyDataToExtrude = self.createMarginGuideBasePatch(leftSideMandibleGuideBaseCurve, curveCutModel)
-      if polyDataToExtrude is None:
-        slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-        slicer.mrmlScene.RemoveNode(curveCutModel)
-        return
-
-    # Extrude the patch along the average normal to give it the requested thickness
-    extrudeFilter = vtk.vtkLinearExtrusionFilter()
-    extrudeFilter.SetInputData(polyDataToExtrude)
-    extrudeFilter.SetExtrusionTypeToVectorExtrusion()
-    extrudeFilter.SetVector(averageNormal * mandibleGuidebaseThickness)
-    extrudeFilter.CappingOn()
-    extrudeFilter.Update()
-
-    leftSideMandibleGuideBaseModel.SetAndObservePolyData(calculateNormals(extrudeFilter.GetOutput()))
-
-    slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-    slicer.mrmlScene.RemoveNode(curveCutModel)
+    leftSideMandibleGuideBaseModel.SetAndObservePolyData(calculateNormals(guideBasePolyData))
 
     self.updateBothMandibleGuideBaseModels()
 
   def updateRightSideMandibleGuideBaseModel(self):
     parameterNode = self.getParameterNode()
     rightSideMandibleGuideBaseCurve = self.getRightSideMandibleGuideBaseCurve()
-    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
-    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
-    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
 
     rightSideMandibleGuideBaseModel = parameterNode.GetNodeReference("rightSideMandibleGuideBaseModel")
     if rightSideMandibleGuideBaseModel is None:
@@ -4138,62 +4083,68 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       moveNodeToFolder(rightSideMandibleGuideBaseModel, getFolder("BoneReconstructionPlanner"))
       parameterNode.SetNodeReferenceID("rightSideMandibleGuideBaseModel", rightSideMandibleGuideBaseModel.GetID())
 
+    guideBasePolyData = self.createMandibleGuideBasePolyDataFromCurve(rightSideMandibleGuideBaseCurve)
+    if guideBasePolyData is None:
+      return
+
+    rightSideMandibleGuideBaseModel.SetAndObservePolyData(calculateNormals(guideBasePolyData))
+
+    self.updateBothMandibleGuideBaseModels()
+
+  def createMandibleGuideBasePolyDataFromCurve(self, mandibleGuideBaseCurve):
+    """
+    Return the guide base over the patch of the mandible surface enclosed by the closed curve,
+    or None if the curve encloses none of it.
+    The guide base is computed in labelmap domain: it is mandibleGuidebaseThickness_mm thick measured
+    perpendicular to the bone, and mandibleGuidebaseMargin_mm away from it. Its rim follows the curve
+    moved along the average normal of the patch
+    """
+    parameterNode = self.getParameterNode()
+    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
+    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
+    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
+
     # Extract the patch of the mandible surface enclosed by the closed curve using a dynamic modeler Curve cut
-    curveCutModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalRightSideMandibleGuideBaseCurveCutModel")
+    curveCutModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMandibleGuideBaseCurveCutModel")
     curveCutModel.CreateDefaultDisplayNodes()
     curveCutModel.GetDisplayNode().SetVisibility(False)
 
     dynamicModelerNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLDynamicModelerNode")
     dynamicModelerNode.SetToolName("Curve cut")
     dynamicModelerNode.SetNodeReferenceID("CurveCut.InputModel", mandibleModelNode.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputCurve", rightSideMandibleGuideBaseCurve.GetID())
+    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputCurve", mandibleGuideBaseCurve.GetID())
     dynamicModelerNode.SetNodeReferenceID("CurveCut.OutputInside", curveCutModel.GetID())
     dynamicModelerNode.SetAttribute("CurveCut.StraightCut", "1")
     slicer.modules.dynamicmodeler.logic().RunDynamicModelerTool(dynamicModelerNode)
 
+    guideBasePolyData = None
     curveCutPolyData = curveCutModel.GetPolyData()
-    if curveCutPolyData is None or curveCutPolyData.GetNumberOfPoints() == 0:
-      slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-      slicer.mrmlScene.RemoveNode(curveCutModel)
-      return
+    if curveCutPolyData is not None and curveCutPolyData.GetNumberOfPoints() > 0:
+      # the fine grid does not need to be coarser than the mandible segmentation
+      mandibleSegmentationSpacing = None
+      mandibularSegmentation = parameterNode.GetNodeReference("mandibularSegmentation")
+      if mandibularSegmentation is not None:
+        mandibularSegment = mandibularSegmentation.GetSegmentation().GetSegment(parameterNode.GetParameter("mandibularSegment"))
+        if mandibularSegment is not None:
+          mandibularLabelmap = mandibularSegment.GetRepresentation(slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName())
+          if mandibularLabelmap is not None:
+            mandibleSegmentationSpacing = min(mandibularLabelmap.GetSpacing())
 
-    # Compute the average normal of the curve-cut patch
-    curveCutModel.SetAndObservePolyData(calculateNormals(curveCutModel.GetPolyData()))
-    normalsArray = slicer.util.arrayFromModelPointData(curveCutModel, 'Normals')
-    averageNormal = np.mean(normalsArray, axis=0)
-    averageNormal = averageNormal/np.linalg.norm(averageNormal)
-
-    # Force the extrusion to point outward (away from the mandible), not into the bone.
-    # AutoOrientNormals is unreliable on open patches, so the sign of the averaged normal
-    # cannot be trusted; determine the outward direction geometrically instead.
-    outwardDirection = getCentroid(curveCutModel) - getCentroid(mandibleModelNode)
-    if np.dot(averageNormal, outwardDirection) < 0:
-      averageNormal = -averageNormal
-
-    # With a margin, extrude the patch of the mandible surface grown by the margin instead,
-    # so the bone touching face of the guide base stays separated from the bone
-    polyDataToExtrude = curveCutModel.GetPolyData()
-    if mandibleGuidebaseMargin > 0:
-      polyDataToExtrude = self.createMarginGuideBasePatch(rightSideMandibleGuideBaseCurve, curveCutModel)
-      if polyDataToExtrude is None:
-        slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-        slicer.mrmlScene.RemoveNode(curveCutModel)
-        return
-
-    # Extrude the patch along the average normal to give it the requested thickness
-    extrudeFilter = vtk.vtkLinearExtrusionFilter()
-    extrudeFilter.SetInputData(polyDataToExtrude)
-    extrudeFilter.SetExtrusionTypeToVectorExtrusion()
-    extrudeFilter.SetVector(averageNormal * mandibleGuidebaseThickness)
-    extrudeFilter.CappingOn()
-    extrudeFilter.Update()
-
-    rightSideMandibleGuideBaseModel.SetAndObservePolyData(calculateNormals(extrudeFilter.GetOutput()))
+      guideBasePolyData = createGuideBaseOnPatchWithMarginAndThickness(
+        mandibleModelNode.GetPolyData(),
+        curveCutPolyData,
+        mandibleGuidebaseMargin,
+        mandibleGuidebaseThickness,
+        mandibleSegmentationSpacing,
+        slicer.util.arrayFromMarkupsCurvePoints(mandibleGuideBaseCurve, world=True)
+      )
+      if guideBasePolyData is None:
+        logging.warning("No guide base could be made over the mandible surface enclosed by " + mandibleGuideBaseCurve.GetName())
 
     slicer.mrmlScene.RemoveNode(dynamicModelerNode)
     slicer.mrmlScene.RemoveNode(curveCutModel)
 
-    self.updateBothMandibleGuideBaseModels()
+    return guideBasePolyData
 
   def updateBothMandibleGuideBaseModels(self):
     # append both left and right guide base models into a single model to be used for boolean operations when creating the surgical guide
@@ -4252,74 +4203,6 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       self.setRedSliceForMarkupsDisplayNodes()
     
     bothSidesMandibleGuideBaseModel.SetAndObservePolyData(finalPolyData)
-
-  def createMarginGuideBasePatch(self, mandibleGuideBaseCurve, curveCutModel):
-    """
-    Return the patch enclosed by the guide base curve of the mandible surface grown by the margin.
-    The margin is computed in labelmap domain only inside a small box around this side's patch
-    """
-    parameterNode = self.getParameterNode()
-    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
-    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
-
-    # the fine grid does not need to be coarser than the mandible segmentation
-    mandibleSegmentationSpacing = None
-    mandibularSegmentation = parameterNode.GetNodeReference("mandibularSegmentation")
-    if mandibularSegmentation is not None:
-      mandibularSegment = mandibularSegmentation.GetSegmentation().GetSegment(parameterNode.GetParameter("mandibularSegment"))
-      if mandibularSegment is not None:
-        mandibularLabelmap = mandibularSegment.GetRepresentation(slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName())
-        if mandibularLabelmap is not None:
-          mandibleSegmentationSpacing = min(mandibularLabelmap.GetSpacing())
-
-    patchBounds = [0.0]*6
-    curveCutModel.GetPolyData().GetBounds(patchBounds)
-    marginSurfacePolyData = createMarginSurfaceInsideBounds(
-      mandibleModelNode.GetPolyData(),
-      patchBounds,
-      mandibleGuidebaseMargin,
-      mandibleSegmentationSpacing
-    )
-
-    marginSurfaceModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMarginMandibleSurfaceModel")
-    marginSurfaceModel.SetAndObservePolyData(marginSurfacePolyData)
-
-    # The margin surface is closed by flat walls where the box cut it, so the smallest region
-    # enclosed by the curve may not be the right one. Use the point of the original patch closest
-    # to its centroid instead: it is on the bone inside the curve, so the closest point of the
-    # margin surface to it is right above it, inside the curve
-    patchPolyData = curveCutModel.GetPolyData()
-    insidePointID = patchPolyData.FindPoint(getCentroid(curveCutModel))
-    insidePointPosition = patchPolyData.GetPoint(insidePointID)
-    insidePointNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", "temporalMarginPatchInsidePoint")
-    insidePointNode.AddControlPoint(insidePointPosition)
-    if insidePointNode.GetDisplayNode() is not None:
-      insidePointNode.GetDisplayNode().SetVisibility(False)
-
-    marginPatchModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMarginPatchModel")
-
-    dynamicModelerNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLDynamicModelerNode")
-    dynamicModelerNode.SetToolName("Curve cut")
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputModel", marginSurfaceModel.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputCurve", mandibleGuideBaseCurve.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.InsidePoint", insidePointNode.GetID())
-    dynamicModelerNode.SetNodeReferenceID("CurveCut.OutputInside", marginPatchModel.GetID())
-    dynamicModelerNode.SetAttribute("CurveCut.StraightCut", "1")
-    slicer.modules.dynamicmodeler.logic().RunDynamicModelerTool(dynamicModelerNode)
-
-    marginPatchPolyData = None
-    if marginPatchModel.GetPolyData() is not None and marginPatchModel.GetPolyData().GetNumberOfPoints() > 0:
-      marginPatchPolyData = vtk.vtkPolyData()
-      marginPatchPolyData.DeepCopy(marginPatchModel.GetPolyData())
-    else:
-      logging.warning("The guide base curve did not cut the mandible surface grown by the margin")
-
-    slicer.mrmlScene.RemoveNode(dynamicModelerNode)
-    slicer.mrmlScene.RemoveNode(marginPatchModel)
-    slicer.mrmlScene.RemoveNode(insidePointNode)
-    slicer.mrmlScene.RemoveNode(marginSurfaceModel)
-
-    return marginPatchPolyData
 
   def onPlanePointAdded(self,sourceNode,event):
     parameterNode = self.getParameterNode()
@@ -11316,7 +11199,8 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       [38.1411018371582, 74.52709197998047, -64.6688232421875],
     ]
 
-    # the guide bases are the mandible surface inside each closed curve extruded by the guide base thickness
+    # the guide bases cover the mandible surface inside each closed curve, guide base thickness thick
+    #   and guide base margin away from the bone, and their rims follow the curves
     leftSideMandibleGuideBaseCurve = self.logicBRP.getLeftSideMandibleGuideBaseCurve()
     for point in leftSideMandibleGuideBaseCurvePoints:
       leftSideMandibleGuideBaseCurve.AddControlPoint(*point)
@@ -11357,22 +11241,25 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     # mandible guide bases of TestPlanBRP
     self.assertModelHasVolumeAreaAndBounds(
       leftSideMandibleGuideBaseModel,
-      214.6802,
-      272.3743,
-      [-25.8097, -15.3982, 93.0585, 101.4784, -85.0455, -72.2309]
+      285.4942,
+      272.2933,
+      [-26.3657, -15.4882, 93.4067, 101.3192, -84.6881, -72.5476]
     )
     self.assertModelHasVolumeAreaAndBounds(
       rightSideMandibleGuideBaseModel,
-      336.5020,
-      337.9618,
-      [34.8597, 44.4189, 66.3528, 77.3131, -66.8327, -54.2666]
+      370.9365,
+      319.6118,
+      [35.0544, 44.7680, 66.5913, 76.9723, -66.9626, -54.5807]
     )
     self.assertModelHasVolumeAreaAndBounds(
       bothSidesMandibleGuideBaseModel,
-      551.1822,
-      610.3361,
-      [-25.8097, 44.4189, 66.3528, 101.4784, -85.0455, -54.2666]
+      656.4308,
+      591.9051,
+      [-26.3657, 44.7680, 66.5913, 101.3192, -84.6881, -54.5807]
     )
+    # the guide bases are computed in labelmap domain, so they are closed and the boolean operations accept them
+    self.assertModelIsClosedSurfaceWithEulerCharacteristic(leftSideMandibleGuideBaseModel, 2)
+    self.assertModelIsClosedSurfaceWithEulerCharacteristic(rightSideMandibleGuideBaseModel, 2)
 
     self.delayDisplay("CreateMandibleGuideBasesFromCurves test successful")
 

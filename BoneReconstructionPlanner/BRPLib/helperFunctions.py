@@ -1249,32 +1249,9 @@ def rasterizeClosedSurfaceOnIsotropicGrid(surfacePolyData, origin, spacing, dims
   labelmap.SetGeometryFromImageToWorldMatrix(imageToWorld)
   return labelmap
 
-def createMarginSurfaceInsideBounds(
-    surfacePolyData,
-    bounds,
-    marginSizeMm,
-    maximumSpacingMm=None
-):
-  # Grows a closed surface by marginSizeMm in labelmap domain, but only inside
-  # a small box around bounds (plus padding). The returned closed surface is
-  # only meaningful inside that box: its walls are flat caps where the box cut
-  # the bone. Restricting the grid to the box is what keeps a very fine
-  # spacing affordable (the whole bone extent is never allocated).
-  maximumNumberOfVoxels = 50_000_000   # ~50 MB uint8 budget; tune as needed
-
-  # the grown surface at a point only depends on the bone within marginSizeMm
-  # of it, so 2*margin keeps the grown surface over bounds exact, and the extra
-  # mm leave a ring around it (e.g. for a curve cut to project its loop on)
-  pad = 2.0 * marginSizeMm + 3.0
-  boxBounds = [
-    bounds[0] - pad, bounds[1] + pad,
-    bounds[2] - pad, bounds[3] + pad,
-    bounds[4] - pad, bounds[5] + pad,
-  ]
-
-  # Clip the surface to the box before rasterizing it. vtkPolyDataToImageStencil
-  # visits every cell of its input for every slice, so feeding it the whole
-  # high resolution bone would dominate the computing time.
+def clipClosedSurfaceWithBoxBounds(surfacePolyData, boxBounds):
+  # Clips a closed surface to an axis-aligned box and caps it, so it stays closed.
+  # Returns the input unchanged if the box does not cut it
   boxPlanes = vtk.vtkPlaneCollection()
   for i in range(3):
     lowerPlaneNormal = [0.0, 0.0, 0.0]
@@ -1295,7 +1272,6 @@ def createMarginSurfaceInsideBounds(
     upperPlane.SetOrigin(upperPlaneOrigin)
     boxPlanes.AddItem(upperPlane)
 
-  surfaceInsideBox = surfacePolyData
   ensureExplicitCellArraysStorage(surfacePolyData) # WORKAROUND
   clipper = vtk.vtkClipClosedSurface()
   clipper.SetInputData(surfacePolyData)
@@ -1303,79 +1279,266 @@ def createMarginSurfaceInsideBounds(
   clipper.InsideOutOff()
   clipper.Update()
   if clipper.GetOutput().GetNumberOfPoints() > 0:
-    surfaceInsideBox = clipper.GetOutput()
+    return clipper.GetOutput()
+  return surfacePolyData
 
-  extentMm = [boxBounds[2 * i + 1] - boxBounds[2 * i] for i in range(3)]
+def computeDistanceMapToMaskVoxels(maskArray, spacing):
+  # Distance in mm from every voxel to the nearest voxel of the mask (0 on the mask)
+  import SimpleITK as sitk
+  maskImage = sitk.GetImageFromArray(maskArray.astype(np.uint8))
+  maskImage.SetSpacing([spacing] * 3)
+  distanceImage = sitk.SignedMaurerDistanceMap(
+    maskImage, insideIsPositive=False, squaredDistance=False, useImageSpacing=True)
+  return sitk.GetArrayFromImage(distanceImage)
 
-  # same spacing rule as createHollowWithMargin: half the margin so it does
-  # not snap to whole voxels, never coarser than the source segmentation, and
+def getAreaWeightedAverageNormalOfSurface(surfacePolyData):
+  # Sum of the triangle normals weighted by their areas, normalized. None if they cancel out
+  from vtk.util import numpy_support
+  triangleFilter = vtk.vtkTriangleFilter()
+  triangleFilter.SetInputData(surfacePolyData)
+  triangleFilter.PassVertsOff()
+  triangleFilter.PassLinesOff()
+  triangleFilter.Update()
+  trianglesPolyData = triangleFilter.GetOutput()
+  if trianglesPolyData.GetNumberOfCells() == 0:
+    return None
+  pointsArray = numpy_support.vtk_to_numpy(trianglesPolyData.GetPoints().GetData())
+  trianglePointIds = numpy_support.vtk_to_numpy(
+    trianglesPolyData.GetPolys().GetConnectivityArray()).reshape(-1, 3)
+  firstPoints = pointsArray[trianglePointIds[:, 0]]
+  # each cross product is twice the triangle area long
+  areaWeightedNormalsSum = np.cross(
+    pointsArray[trianglePointIds[:, 1]] - firstPoints,
+    pointsArray[trianglePointIds[:, 2]] - firstPoints).sum(axis=0)
+  areaWeightedNormalsSumLength = np.linalg.norm(areaWeightedNormalsSum)
+  if areaWeightedNormalsSumLength == 0:
+    return None
+  return areaWeightedNormalsSum / areaWeightedNormalsSumLength
+
+def getPointsInsideClosedCurveAlongDirection(pointsArray, closedCurvePointsArray, direction):
+  # Whether each point is inside the prism made by moving the closed curve along the direction
+  # both ways: the points and the curve are projected on the plane perpendicular to the direction
+  # and tested with the even-odd rule
+  direction = np.array(direction, dtype=float) / np.linalg.norm(direction)
+  firstAxis = np.cross(direction, [1.0, 0.0, 0.0])
+  if np.linalg.norm(firstAxis) < 0.1:
+    firstAxis = np.cross(direction, [0.0, 1.0, 0.0])
+  firstAxis = firstAxis / np.linalg.norm(firstAxis)
+  secondAxis = np.cross(direction, firstAxis)
+  pointsU = pointsArray @ firstAxis
+  pointsV = pointsArray @ secondAxis
+  curveU = closedCurvePointsArray @ firstAxis
+  curveV = closedCurvePointsArray @ secondAxis
+
+  # with the points sorted by V, each segment only visits the points of the rows it spans
+  pointsOrder = np.argsort(pointsV)
+  sortedPointsU = pointsU[pointsOrder]
+  sortedPointsV = pointsV[pointsOrder]
+  sortedPointsAreInside = np.zeros(len(pointsArray), dtype=bool)
+  numberOfCurvePoints = len(closedCurvePointsArray)
+  for i in range(numberOfCurvePoints):
+    nextI = (i + 1) % numberOfCurvePoints
+    if curveV[i] == curveV[nextI]:
+      continue
+    # the segment spans the rows from its lower V (included) to its higher V (excluded)
+    firstPointIndex = np.searchsorted(sortedPointsV, min(curveV[i], curveV[nextI]), side='left')
+    lastPointIndex = np.searchsorted(sortedPointsV, max(curveV[i], curveV[nextI]), side='left')
+    if firstPointIndex == lastPointIndex:
+      continue
+    # flip the points whose ray along +U crosses this segment
+    segmentUAtPointRow = curveU[i] + (sortedPointsV[firstPointIndex:lastPointIndex] - curveV[i]) * (
+      (curveU[nextI] - curveU[i]) / (curveV[nextI] - curveV[i]))
+    sortedPointsAreInside[firstPointIndex:lastPointIndex] ^= (
+      sortedPointsU[firstPointIndex:lastPointIndex] < segmentUAtPointRow)
+  pointsAreInside = np.zeros(len(pointsArray), dtype=bool)
+  pointsAreInside[pointsOrder] = sortedPointsAreInside
+  return pointsAreInside
+
+def getMaskVoxelsInsideClosedCurveAlongDirection(maskArray, origin, spacing, closedCurvePointsArray, direction):
+  # The voxels of the mask whose centers are inside the prism made by moving the closed curve
+  # along the direction. The mask is indexed [k, j, i] on an isotropic grid
+  maskVoxelIndices = np.nonzero(maskArray)
+  maskVoxelCenters = np.column_stack([
+    origin[0] + maskVoxelIndices[2] * spacing,
+    origin[1] + maskVoxelIndices[1] * spacing,
+    origin[2] + maskVoxelIndices[0] * spacing,
+  ])
+  voxelsAreInsideCurve = getPointsInsideClosedCurveAlongDirection(
+    maskVoxelCenters, closedCurvePointsArray, direction)
+  insideCurveMaskArray = np.zeros_like(maskArray, dtype=bool)
+  insideCurveMaskArray[tuple(index[voxelsAreInsideCurve] for index in maskVoxelIndices)] = True
+  return insideCurveMaskArray
+
+def createGuideBaseOnPatchWithMarginAndThickness(
+    boneSurfacePolyData,
+    patchPolyData,
+    marginSizeMm,
+    thicknessMm,
+    maximumSpacingMm=None,
+    enclosingCurvePointsArray=None
+):
+  # Builds a guide base over a patch of a closed bone surface fully in labelmap domain:
+  # the voxels whose distance to the bone is between marginSizeMm and marginSizeMm + thicknessMm
+  # and whose nearest bone surface voxel is on the patch. So the thickness is measured
+  # perpendicular to the bone, and so are the walls at the rim, which fan out past the patch on
+  # convex bone. If the closed curve that cut the patch is given (enclosingCurvePointsArray, Nx3)
+  # the guide base is also trimmed to the prism of that curve along the average normal of the
+  # patch: then its rim follows the curve, and only the bone inside that prism competes with
+  # the patch.
+  # The surface of a labelmap is closed and does not intersect itself, which an extruded
+  # patch does on steep bone. Only a small box around the patch is voxelized.
+  # Returns None if there is no guide base.
+  import scipy.ndimage
+  from vtk.util import numpy_support
+  maximumNumberOfVoxels = 50_000_000   # ~50 MB uint8 budget; tune as needed
+
+  # the Curve cut output keeps unused points of the whole bone, they must not count in the bounds
+  removeUnusedPointsFilter = vtk.vtkCleanPolyData()
+  removeUnusedPointsFilter.SetInputData(patchPolyData)
+  removeUnusedPointsFilter.PointMergingOff()
+  removeUnusedPointsFilter.Update()
+  usedPatchPolyData = removeUnusedPointsFilter.GetOutput()
+  if usedPatchPolyData.GetNumberOfCells() == 0:
+    return None
+
+  # the guide base is at most marginSizeMm + thicknessMm away from the patch, the extra mm keep
+  # the bone that competes with the patch for the nearest voxels inside the box
+  patchBounds = [0.0] * 6
+  usedPatchPolyData.GetBounds(patchBounds)
+  pad = marginSizeMm + thicknessMm + 2.0
+  boxBounds = [
+    patchBounds[0] - pad, patchBounds[1] + pad,
+    patchBounds[2] - pad, patchBounds[3] + pad,
+    patchBounds[4] - pad, patchBounds[5] + pad,
+  ]
+  # vtkPolyDataToImageStencil visits every cell of its input for every slice,
+  # so the whole high resolution bone is clipped to the box first
+  boneSurfaceInsideBox = clipClosedSurfaceWithBoxBounds(boneSurfacePolyData, boxBounds)
+
+  # half the margin so it does not snap to whole voxels, at most 0.2 mm so the rim and the
+  # bone contact surface stay smooth, never coarser than the source segmentation, and
   # coarsened only if the voxel budget is exceeded
+  extentMm = [boxBounds[2 * i + 1] - boxBounds[2 * i] for i in range(3)]
   affordableSpacing = (
       extentMm[0] * extentMm[1] * extentMm[2] / maximumNumberOfVoxels
   ) ** (1.0 / 3.0)
-  desiredSpacing = marginSizeMm / 2.0
+  desiredSpacing = 0.2
+  if marginSizeMm > 0:
+    desiredSpacing = min(desiredSpacing, marginSizeMm / 2.0)
   if maximumSpacingMm is not None:
     desiredSpacing = min(desiredSpacing, maximumSpacingMm)
-  fineSpacing = max(desiredSpacing, affordableSpacing)
-
-  if fineSpacing > marginSizeMm:
+  spacing = max(desiredSpacing, affordableSpacing)
+  if spacing > desiredSpacing:
     logging.warning(
-        f"createMarginSurfaceInsideBounds: margin {marginSizeMm}mm cannot be represented "
-        f"within the {maximumNumberOfVoxels} voxel budget for this geometry; "
-        f"using {fineSpacing:.3f}mm spacing (margin will be coarse).")
+        f"createGuideBaseOnPatchWithMarginAndThickness: the guide base cannot be voxelized at "
+        f"{desiredSpacing:.3f}mm within the {maximumNumberOfVoxels} voxel budget; "
+        f"using {spacing:.3f}mm spacing (the guide base will be coarse).")
 
-  dims = [max(1, int(np.ceil(extentMm[i] / fineSpacing))) for i in range(3)]
+  dims = [max(1, int(np.ceil(extentMm[i] / spacing))) for i in range(3)]
   origin = (boxBounds[0], boxBounds[2], boxBounds[4])
   logging.info(
-      f"createMarginSurfaceInsideBounds: {dims[0]}x{dims[1]}x{dims[2]} voxels "
-      f"at {fineSpacing:.3f}mm spacing")
-  boneLabelmap = rasterizeClosedSurfaceOnIsotropicGrid(surfaceInsideBox, origin, fineSpacing, dims)
+      f"createGuideBaseOnPatchWithMarginAndThickness: {dims[0]}x{dims[1]}x{dims[2]} voxels "
+      f"at {spacing:.3f}mm spacing")
+  boneLabelmap = rasterizeClosedSurfaceOnIsotropicGrid(boneSurfaceInsideBox, origin, spacing, dims)
+  # numpy arrays of the grid are indexed [k, j, i]
+  boneMask = numpy_support.vtk_to_numpy(
+    boneLabelmap.GetPointData().GetScalars()).reshape(dims[2], dims[1], dims[0]) > 0
 
-  # Run the Margin effect on a temporary segmentation node whose own geometry
-  # IS the fine grid (see createHollowWithMargin for why the reference image
-  # geometry must be pinned and why the editor widget is a reused one)
-  marginSegmentID = "marginSurface"
-  tempSegmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
-  # keep it visible: the Margin effect asks with a modal dialog to show a hidden segment
-  tempSegmentationNode.CreateDefaultDisplayNodes()
-  tempSegmentationNode.GetSegmentation().AddEmptySegment(marginSegmentID, marginSegmentID)
-  slicer.vtkSlicerSegmentationsModuleLogic.SetBinaryLabelmapToSegment(
-      boneLabelmap, tempSegmentationNode, marginSegmentID,
-      slicer.vtkSlicerSegmentationsModuleLogic.MODE_REPLACE)
-  tempSegmentationNode.GetSegmentation().SetConversionParameter(
-      slicer.vtkSegmentationConverter.GetReferenceImageGeometryParameterName(),
-      slicer.vtkSegmentationConverter.SerializeImageGeometry(boneLabelmap))
+  # bone voxels with a face neighbor outside the bone. The bone goes on beyond the box,
+  # so the border of the grid is not a bone boundary
+  boneBoundaryMask = boneMask & ~scipy.ndimage.binary_erosion(boneMask, border_value=1)
 
-  segmentEditorWidget = _getReusableSegmentEditorWidget()
-  segmentEditorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
-  segmentEditorWidget.setMRMLSegmentEditorNode(segmentEditorNode)
-  segmentEditorWidget.setSegmentationNode(tempSegmentationNode)
-  segmentEditorNode.SetOverwriteMode(slicer.vtkMRMLSegmentEditorNode.OverwriteNone)
-  segmentEditorNode.SetMaskMode(slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere)
-  segmentEditorNode.SetSourceVolumeIntensityMask(False)
-  segmentEditorNode.SetSelectedSegmentID(marginSegmentID)
+  # voxels the patch passes through, on the same grid. vtkVoxelModeller visits the cells
+  # one by one and only the voxels around each of them
+  voxelModeller = vtk.vtkVoxelModeller()
+  voxelModeller.SetInputData(usedPatchPolyData)
+  voxelModeller.SetSampleDimensions(dims)
+  voxelModeller.SetModelBounds(
+    origin[0], origin[0] + (dims[0] - 1) * spacing,
+    origin[1], origin[1] + (dims[1] - 1) * spacing,
+    origin[2], origin[2] + (dims[2] - 1) * spacing)
+  voxelModeller.SetScalarTypeToUnsignedChar()
+  # the maximum distance is a fraction of the largest grid dimension: one voxel
+  voxelModeller.SetMaximumDistance(1.0 / max(max(dims) - 1, 1))
+  voxelModeller.Update()
+  patchCrossedMask = numpy_support.vtk_to_numpy(
+    voxelModeller.GetOutput().GetPointData().GetScalars()).reshape(dims[2], dims[1], dims[0]) > 0
+  # the patch runs between the bone boundary voxels and their outside neighbors
+  patchBoundaryMask = boneBoundaryMask & scipy.ndimage.binary_dilation(patchCrossedMask)
 
-  segmentEditorWidget.setCurrentSegmentID(marginSegmentID)
-  segmentEditorWidget.setActiveEffectByName("Margin")
-  effect = segmentEditorWidget.activeEffect()
-  effect.setParameter("MarginSizeMm", str(marginSizeMm)) # positive = grow
-  effect.self().onApply()
+  # the prism of the enclosing curve along the average normal of the patch
+  patchAverageNormal = None
+  if enclosingCurvePointsArray is not None and len(enclosingCurvePointsArray) >= 3:
+    patchAverageNormal = getAreaWeightedAverageNormalOfSurface(usedPatchPolyData)
+    enclosingCurvePointsArray = np.asarray(enclosingCurvePointsArray, dtype=float)
+  trimWithEnclosingCurve = patchAverageNormal is not None
 
-  # detach the reusable editor widget from the nodes before removing them
-  segmentEditorWidget.setActiveEffectByName("None")
-  segmentEditorWidget.setSegmentationNode(None)
-  segmentEditorWidget.setMRMLSegmentEditorNode(None)
+  # The bone surface that competes with the patch for the nearest voxels. When the prism trims
+  # the guide base only the bone inside the prism competes (the far side of the bone and whatever
+  # else the prism meets): the bone just outside the curve would carve the rim of the guide base
+  # on concave bone, inside the curve
+  competingBoneBoundaryMask = boneBoundaryMask & ~patchBoundaryMask
+  if trimWithEnclosingCurve:
+    competingBoneBoundaryMask = getMaskVoxelsInsideClosedCurveAlongDirection(
+      competingBoneBoundaryMask, origin, spacing, enclosingCurvePointsArray, patchAverageNormal)
 
-  tempSegmentationNode.GetSegmentation().CreateRepresentation(
-      slicer.vtkSegmentationConverter.GetSegmentationClosedSurfaceRepresentationName())
-  marginSurface = vtk.vtkPolyData()
-  slicer.vtkSlicerSegmentationsModuleLogic.GetSegmentClosedSurfaceRepresentation(
-      tempSegmentationNode, marginSegmentID, marginSurface)
+  # distance to the bone surface, and whether the nearest bone surface voxel is on the patch.
+  # Distances are measured to the centers of the boundary voxels, like the Margin effect does
+  distancesToBone = computeDistanceMapToMaskVoxels(boneBoundaryMask, spacing)
+  nearestBoneIsPatch = np.ones_like(boneMask)
+  if competingBoneBoundaryMask.any():
+    nearestBoneIsPatch = (
+      computeDistanceMapToMaskVoxels(patchBoundaryMask, spacing) <=
+      computeDistanceMapToMaskVoxels(competingBoneBoundaryMask, spacing)
+    )
 
-  slicer.mrmlScene.RemoveNode(segmentEditorNode)
-  slicer.mrmlScene.RemoveNode(tempSegmentationNode)
+  guideBaseMask = (
+    ~boneMask &
+    (distancesToBone > marginSizeMm) &
+    (distancesToBone <= marginSizeMm + thicknessMm) &
+    nearestBoneIsPatch
+  )
+  del distancesToBone, nearestBoneIsPatch
+  if trimWithEnclosingCurve:
+    guideBaseMask = getMaskVoxelsInsideClosedCurveAlongDirection(
+      guideBaseMask, origin, spacing, enclosingCurvePointsArray, patchAverageNormal)
 
-  return marginSurface
+  # Remove the slivers thinner than about 2 voxels (they appear at the rim where other bone
+  # is almost as near as the patch): they cannot be printed, and smoothing their surface
+  # makes it intersect itself. Then keep the largest piece
+  guideBaseMask = scipy.ndimage.binary_opening(guideBaseMask)
+  componentLabels, numberOfComponents = scipy.ndimage.label(guideBaseMask)
+  if numberOfComponents == 0:
+    return None
+  componentSizes = np.bincount(componentLabels.ravel())
+  componentSizes[0] = 0
+  guideBaseMask = componentLabels == np.argmax(componentSizes)
+
+  guideBaseLabelmap = slicer.vtkOrientedImageData()
+  guideBaseLabelmap.ShallowCopy(boneLabelmap)
+  guideBaseLabelmap.GetPointData().SetScalars(
+    numpy_support.numpy_to_vtk(guideBaseMask.ravel().astype(np.uint8), deep=True, array_type=vtk.VTK_UNSIGNED_CHAR))
+
+  # The closed surface conversion of a segmentation that is not in the scene. Flying edges
+  # and no decimation: decimation could make the surface intersect itself again
+  binaryLabelmapName = slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName()
+  closedSurfaceName = slicer.vtkSegmentationConverter.GetSegmentationClosedSurfaceRepresentationName()
+  segmentation = slicer.vtkSegmentation()
+  segmentation.SetSourceRepresentationName(binaryLabelmapName)
+  guideBaseSegment = slicer.vtkSegment()
+  guideBaseSegment.AddRepresentation(binaryLabelmapName, guideBaseLabelmap)
+  segmentation.AddSegment(guideBaseSegment, "guideBase")
+  conversionRule = slicer.vtkBinaryLabelmapToClosedSurfaceConversionRule
+  segmentation.SetConversionParameter(conversionRule.GetSmoothingFactorParameterName(), "0.5")
+  segmentation.SetConversionParameter(conversionRule.GetDecimationFactorParameterName(), "0.0")
+  segmentation.SetConversionParameter(conversionRule.GetConversionMethodParameterName(), "0")
+  segmentation.CreateRepresentation(closedSurfaceName)
+
+  guideBasePolyData = vtk.vtkPolyData()
+  guideBasePolyData.DeepCopy(guideBaseSegment.GetRepresentation(closedSurfaceName))
+  if guideBasePolyData.GetNumberOfPoints() == 0:
+    return None
+  return guideBasePolyData
 
 def createHollowWithMargin(
     segmentationNode,
