@@ -6,7 +6,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>589</width>
+    <width>508</width>
     <height>3989</height>
    </rect>
   </property>
@@ -2824,9 +2824,6 @@ bridge</string>
                   </property>
                  </widget>
                 </item>
-                <item row="0" column="1">
-                 <widget class="qSlicerMarkupsPlaceWidget" name="leftSideMandibleGuideBaseCurvePlaceWidget"/>
-                </item>
                 <item row="1" column="1">
                  <widget class="qSlicerMarkupsPlaceWidget" name="rightSideMandibleGuideBaseCurvePlaceWidget">
                   <property name="toolTip">
@@ -2842,6 +2839,36 @@ bridge</string>
                   <property name="text">
                    <string>Right side base</string>
                   </property>
+                 </widget>
+                </item>
+                <item row="0" column="1">
+                 <widget class="qSlicerMarkupsPlaceWidget" name="leftSideMandibleGuideBaseCurvePlaceWidget"/>
+                </item>
+                <item row="2" column="0">
+                 <widget class="QLabel" name="label_64">
+                  <property name="toolTip">
+                   <string>Voxels: guide bases computed on a labelmap, thickness perpendicular to the bone, rim follows the curve, never self-intersecting. Triangles: the enclosed mandible surface extruded along its average normal (previous method), may self-intersect on steep bone</string>
+                  </property>
+                  <property name="text">
+                   <string>Guidebases domain</string>
+                  </property>
+                 </widget>
+                </item>
+                <item row="2" column="1">
+                 <widget class="QComboBox" name="mandibleGuideBasesDomainComboBox">
+                  <property name="toolTip">
+                   <string>Voxels: guide bases computed on a labelmap, thickness perpendicular to the bone, rim follows the curve, never self-intersecting. Triangles: the enclosed mandible surface extruded along its average normal (previous method), may self-intersect on steep bone</string>
+                  </property>
+                  <item>
+                   <property name="text">
+                    <string>Voxels</string>
+                   </property>
+                  </item>
+                  <item>
+                   <property name="text">
+                    <string>Triangles</string>
+                   </property>
+                  </item>
                  </widget>
                 </item>
                </layout>

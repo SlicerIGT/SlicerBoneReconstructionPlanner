@@ -800,6 +800,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.mandibleBridgeRadiusSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.mandibleGuidebaseThicknessSpinBox.valueChanged.connect(self.updateMandibleGuideBases)
     self.ui.mandibleGuidebaseMarginSpinBox.valueChanged.connect(self.updateMandibleGuideBases)
+    self.ui.mandibleGuideBasesDomainComboBox.currentTextChanged.connect(self.updateMandibleGuideBases)
     self.ui.dentalImplantCylinderRadiusSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.dentalImplantCylinderHeightSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.dentalImplantDrillGuideWallSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
@@ -1841,6 +1842,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
 
     self.ui.fibulaTextLabelsModeComboBox.currentText = self._parameterNode.GetParameter("fibulaTextLabelsMode")
     self.ui.mandibleTextLabelsModeComboBox.currentText = self._parameterNode.GetParameter("mandibleTextLabelsMode")
+    self.ui.mandibleGuideBasesDomainComboBox.currentText = self._parameterNode.GetParameter("mandibleGuideBasesDomain")
 
 
     #if self._parameterNode.GetParameter("miterBoxesGuideType") == "Slot":
@@ -2135,6 +2137,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self._parameterNode.SetParameter("fibulaTextLabelsMode", self.ui.fibulaTextLabelsModeComboBox.currentText)
     self._parameterNode.SetParameter("sawBoxesGuideType", self.ui.sawBoxesGuideTypeComboBox.currentText)
     self._parameterNode.SetParameter("mandibleTextLabelsMode", self.ui.mandibleTextLabelsModeComboBox.currentText)
+    self._parameterNode.SetParameter("mandibleGuideBasesDomain", self.ui.mandibleGuideBasesDomainComboBox.currentText)
     self._parameterNode.SetParameter("vspAnimationMode", self.ui.vspAnimationModeComboBox.currentText)
     self._parameterNode.SetParameter("kindOfMandibleResection", self.ui.kindOfMandibleResectionComboBox.currentText)
     if self.ui.mandibleSideToRemoveComboBox.currentText != "":
@@ -2947,6 +2950,16 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     Parameters the parameter node already has (e.g. of a loaded plan) are kept, even if the settings are empty
     (e.g. on a fresh install).
     """
+    # plans saved before the mandible guide bases domain could be chosen extruded their guide bases from curves,
+    #   showing the default domain would hide that their guide bases were not made with it
+    if (
+      not parameterNode.HasParameter("mandibleGuideBasesDomain") and (
+        parameterNode.GetNodeReference("leftSideMandibleGuideBaseModel") is not None or
+        parameterNode.GetNodeReference("rightSideMandibleGuideBaseModel") is not None
+      )
+    ):
+      wp(parameterNode, "mandibleGuideBasesDomain", "Triangles")
+
     defaultParametersDict = readDefaultParameters()
     for parameterName, parameterValue in defaultParametersDict.items():
       valueFromSettings = rs(parameterName)
@@ -4095,14 +4108,13 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     """
     Return the guide base over the patch of the mandible surface enclosed by the closed curve,
     or None if the curve encloses none of it.
-    The guide base is computed in labelmap domain: it is mandibleGuidebaseThickness_mm thick measured
-    perpendicular to the bone, and mandibleGuidebaseMargin_mm away from it. Its rim follows the curve
-    moved along the average normal of the patch
+    The mandibleGuideBasesDomain parameter chooses how the guide base is computed:
+    - "Voxels": in labelmap domain, see createMandibleGuideBasePolyDataInVoxelsDomain
+    - "Triangles": the patch extruded along its average normal, see createMandibleGuideBasePolyDataInTrianglesDomain
     """
     parameterNode = self.getParameterNode()
     mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
-    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
-    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
+    mandibleGuideBasesDomain = parameterNode.GetParameter("mandibleGuideBasesDomain")
 
     # Extract the patch of the mandible surface enclosed by the closed curve using a dynamic modeler Curve cut
     curveCutModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMandibleGuideBaseCurveCutModel")
@@ -4120,24 +4132,10 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     guideBasePolyData = None
     curveCutPolyData = curveCutModel.GetPolyData()
     if curveCutPolyData is not None and curveCutPolyData.GetNumberOfPoints() > 0:
-      # the fine grid does not need to be coarser than the mandible segmentation
-      mandibleSegmentationSpacing = None
-      mandibularSegmentation = parameterNode.GetNodeReference("mandibularSegmentation")
-      if mandibularSegmentation is not None:
-        mandibularSegment = mandibularSegmentation.GetSegmentation().GetSegment(parameterNode.GetParameter("mandibularSegment"))
-        if mandibularSegment is not None:
-          mandibularLabelmap = mandibularSegment.GetRepresentation(slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName())
-          if mandibularLabelmap is not None:
-            mandibleSegmentationSpacing = min(mandibularLabelmap.GetSpacing())
-
-      guideBasePolyData = createGuideBaseOnPatchWithMarginAndThickness(
-        mandibleModelNode.GetPolyData(),
-        curveCutPolyData,
-        mandibleGuidebaseMargin,
-        mandibleGuidebaseThickness,
-        mandibleSegmentationSpacing,
-        slicer.util.arrayFromMarkupsCurvePoints(mandibleGuideBaseCurve, world=True)
-      )
+      if mandibleGuideBasesDomain == "Triangles":
+        guideBasePolyData = self.createMandibleGuideBasePolyDataInTrianglesDomain(mandibleGuideBaseCurve, curveCutModel)
+      else:
+        guideBasePolyData = self.createMandibleGuideBasePolyDataInVoxelsDomain(mandibleGuideBaseCurve, curveCutModel)
       if guideBasePolyData is None:
         logging.warning("No guide base could be made over the mandible surface enclosed by " + mandibleGuideBaseCurve.GetName())
 
@@ -4145,6 +4143,147 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     slicer.mrmlScene.RemoveNode(curveCutModel)
 
     return guideBasePolyData
+
+  def createMandibleGuideBasePolyDataInVoxelsDomain(self, mandibleGuideBaseCurve, curveCutModel):
+    """
+    Return the guide base computed in labelmap domain over the patch of the mandible surface enclosed by
+    the closed curve (curveCutModel), or None if it could not be made.
+    It is mandibleGuidebaseThickness_mm thick measured perpendicular to the bone, and mandibleGuidebaseMargin_mm
+    away from it. Its rim follows the curve moved along the average normal of the patch.
+    It never self-intersects
+    """
+    parameterNode = self.getParameterNode()
+    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
+    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
+    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
+
+    return createGuideBaseOnPatchWithMarginAndThickness(
+      mandibleModelNode.GetPolyData(),
+      curveCutModel.GetPolyData(),
+      mandibleGuidebaseMargin,
+      mandibleGuidebaseThickness,
+      self.getMandibularSegmentationSpacing(),
+      slicer.util.arrayFromMarkupsCurvePoints(mandibleGuideBaseCurve, world=True)
+    )
+
+  def createMandibleGuideBasePolyDataInTrianglesDomain(self, mandibleGuideBaseCurve, curveCutModel):
+    """
+    Return the guide base made by extruding the patch of the mandible surface enclosed by the closed curve
+    (curveCutModel) along its average normal by mandibleGuidebaseThickness_mm, or None if it could not be made.
+    With a margin, the patch enclosed by the curve of the mandible surface grown by mandibleGuidebaseMargin_mm
+    is extruded instead.
+    The extrusion walls may self-intersect where the bone is steep
+    """
+    parameterNode = self.getParameterNode()
+    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
+    mandibleGuidebaseThickness = float(parameterNode.GetParameter("mandibleGuidebaseThickness_mm"))
+    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
+
+    # Compute the average normal of the curve-cut patch
+    curveCutModel.SetAndObservePolyData(calculateNormals(curveCutModel.GetPolyData()))
+    normalsArray = slicer.util.arrayFromModelPointData(curveCutModel, 'Normals')
+    averageNormal = np.mean(normalsArray, axis=0)
+    averageNormal = averageNormal/np.linalg.norm(averageNormal)
+
+    # Force the extrusion to point outward (away from the mandible), not into the bone.
+    # AutoOrientNormals is unreliable on open patches, so the sign of the averaged normal
+    # cannot be trusted; determine the outward direction geometrically instead.
+    outwardDirection = getCentroid(curveCutModel) - getCentroid(mandibleModelNode)
+    if np.dot(averageNormal, outwardDirection) < 0:
+      averageNormal = -averageNormal
+
+    # With a margin, extrude the patch of the mandible surface grown by the margin instead,
+    # so the bone touching face of the guide base stays separated from the bone
+    polyDataToExtrude = curveCutModel.GetPolyData()
+    if mandibleGuidebaseMargin > 0:
+      polyDataToExtrude = self.createMarginGuideBasePatch(mandibleGuideBaseCurve, curveCutModel)
+      if polyDataToExtrude is None:
+        return None
+
+    # Extrude the patch along the average normal to give it the requested thickness
+    extrudeFilter = vtk.vtkLinearExtrusionFilter()
+    extrudeFilter.SetInputData(polyDataToExtrude)
+    extrudeFilter.SetExtrusionTypeToVectorExtrusion()
+    extrudeFilter.SetVector(averageNormal * mandibleGuidebaseThickness)
+    extrudeFilter.CappingOn()
+    extrudeFilter.Update()
+
+    return extrudeFilter.GetOutput()
+
+  def createMarginGuideBasePatch(self, mandibleGuideBaseCurve, curveCutModel):
+    """
+    Return the patch enclosed by the guide base curve of the mandible surface grown by the margin.
+    The margin is computed in labelmap domain only inside a small box around this side's patch
+    """
+    parameterNode = self.getParameterNode()
+    mandibleModelNode = parameterNode.GetNodeReference("mandibleModelNode")
+    mandibleGuidebaseMargin = float(parameterNode.GetParameter("mandibleGuidebaseMargin_mm"))
+
+    patchBounds = [0.0]*6
+    curveCutModel.GetPolyData().GetBounds(patchBounds)
+    marginSurfacePolyData = createMarginSurfaceInsideBounds(
+      mandibleModelNode.GetPolyData(),
+      patchBounds,
+      mandibleGuidebaseMargin,
+      self.getMandibularSegmentationSpacing()
+    )
+
+    marginSurfaceModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMarginMandibleSurfaceModel")
+    marginSurfaceModel.SetAndObservePolyData(marginSurfacePolyData)
+
+    # The margin surface is closed by flat walls where the box cut it, so the smallest region
+    # enclosed by the curve may not be the right one. Use the point of the original patch closest
+    # to its centroid instead: it is on the bone inside the curve, so the closest point of the
+    # margin surface to it is right above it, inside the curve
+    patchPolyData = curveCutModel.GetPolyData()
+    insidePointID = patchPolyData.FindPoint(getCentroid(curveCutModel))
+    insidePointPosition = patchPolyData.GetPoint(insidePointID)
+    insidePointNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode", "temporalMarginPatchInsidePoint")
+    insidePointNode.AddControlPoint(insidePointPosition)
+    if insidePointNode.GetDisplayNode() is not None:
+      insidePointNode.GetDisplayNode().SetVisibility(False)
+
+    marginPatchModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "temporalMarginPatchModel")
+
+    dynamicModelerNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLDynamicModelerNode")
+    dynamicModelerNode.SetToolName("Curve cut")
+    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputModel", marginSurfaceModel.GetID())
+    dynamicModelerNode.SetNodeReferenceID("CurveCut.InputCurve", mandibleGuideBaseCurve.GetID())
+    dynamicModelerNode.SetNodeReferenceID("CurveCut.InsidePoint", insidePointNode.GetID())
+    dynamicModelerNode.SetNodeReferenceID("CurveCut.OutputInside", marginPatchModel.GetID())
+    dynamicModelerNode.SetAttribute("CurveCut.StraightCut", "1")
+    slicer.modules.dynamicmodeler.logic().RunDynamicModelerTool(dynamicModelerNode)
+
+    marginPatchPolyData = None
+    if marginPatchModel.GetPolyData() is not None and marginPatchModel.GetPolyData().GetNumberOfPoints() > 0:
+      marginPatchPolyData = vtk.vtkPolyData()
+      marginPatchPolyData.DeepCopy(marginPatchModel.GetPolyData())
+    else:
+      logging.warning("The guide base curve did not cut the mandible surface grown by the margin")
+
+    slicer.mrmlScene.RemoveNode(dynamicModelerNode)
+    slicer.mrmlScene.RemoveNode(marginPatchModel)
+    slicer.mrmlScene.RemoveNode(insidePointNode)
+    slicer.mrmlScene.RemoveNode(marginSurfaceModel)
+
+    return marginPatchPolyData
+
+  def getMandibularSegmentationSpacing(self):
+    """
+    Return the smallest spacing of the mandibular segment labelmap, or None if there is none.
+    The fine grids of the mandible guide bases do not need to be coarser than the mandible segmentation
+    """
+    parameterNode = self.getParameterNode()
+    mandibularSegmentation = parameterNode.GetNodeReference("mandibularSegmentation")
+    if mandibularSegmentation is None:
+      return None
+    mandibularSegment = mandibularSegmentation.GetSegmentation().GetSegment(parameterNode.GetParameter("mandibularSegment"))
+    if mandibularSegment is None:
+      return None
+    mandibularLabelmap = mandibularSegment.GetRepresentation(slicer.vtkSegmentationConverter.GetSegmentationBinaryLabelmapRepresentationName())
+    if mandibularLabelmap is None:
+      return None
+    return min(mandibularLabelmap.GetSpacing())
 
   def updateBothMandibleGuideBaseModels(self):
     # append both left and right guide base models into a single model to be used for boolean operations when creating the surgical guide
@@ -8640,6 +8779,10 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     self.delayDisplay('Test data imported correctly')
 
+    # TestPlanBRP was saved before the mandible guide bases domain could be chosen, its guide bases were extruded
+    self.assertEqual(self.logicBRP.getParameterNode().GetParameter("mandibleGuideBasesDomain"), "Triangles")
+    self.assertEqual(self.widgetBRP.ui.mandibleGuideBasesDomainComboBox.currentText, "Triangles")
+
     self.section_VerifyLoadedPlanParametersAreKeptWithEmptySettings()
     self.section_VerifyLoadedPlanHidesLockedAndFrozenObjects()
 
@@ -8744,6 +8887,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       "mandibleTextLabelsDepth_mm",
       "mandibleGuidebaseMargin_mm",
       "booleanOperationsBackend",
+      "mandibleGuideBasesDomain",
     ]
     parameterValuesChangedOnOlderPlan = {
       "sawBoxSlotWidth_mm": "1.7",
@@ -8816,6 +8960,8 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     # the GUI shows the loaded plan and keeps following the parameter node
     self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 1.7)
     self.assertAlmostEqual(self.widgetBRP.ui.fibulaTextLabelsDepthSpinBox.value, float(rs("fibulaTextLabelsDepth_mm")))
+    # the older plan has no guide bases, so it gets the default domain
+    self.assertEqual(self.widgetBRP.ui.mandibleGuideBasesDomainComboBox.currentText, rs("mandibleGuideBasesDomain"))
     parameterNode.SetParameter("sawBoxSlotWidth_mm", "1.9")
     slicer.app.processEvents()
     self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 1.9)
@@ -11184,6 +11330,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       "useMandibleGuideBasesFromCurves": "True",
       "mandibleGuidebaseThickness_mm": "4.0",
       "mandibleGuidebaseMargin_mm": "0.3",
+      "mandibleGuideBasesDomain": "Voxels",
     })
 
     leftSideMandibleGuideBaseCurvePoints = [
@@ -11230,36 +11377,51 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       self.widgetBRP.ui.rightSideMandibleGuideBaseCurvePlaceWidget.currentNode().GetID()
     )
 
+    # mandible guide bases of TestPlanBRP as {domain: {model reference role: (volume, area, bounds)}}
+    #   "Voxels" computes them in labelmap domain, "Triangles" extrudes the enclosed mandible surface
+    expectedGuideBasesByDomain = {
+      "Voxels": {
+        "leftSideMandibleGuideBaseModel": (
+          285.4942, 272.2933, [-26.3657, -15.4882, 93.4067, 101.3192, -84.6881, -72.5476]
+        ),
+        "rightSideMandibleGuideBaseModel": (
+          370.9365, 319.6118, [35.0544, 44.7680, 66.5913, 76.9723, -66.9626, -54.5807]
+        ),
+        "bothSidesMandibleGuideBaseModel": (
+          656.4308, 591.9051, [-26.3657, 44.7680, 66.5913, 101.3192, -84.6881, -54.5807]
+        ),
+      },
+      "Triangles": {
+        "leftSideMandibleGuideBaseModel": (
+          214.6802, 272.3743, [-25.8097, -15.3982, 93.0585, 101.4784, -85.0455, -72.2309]
+        ),
+        "rightSideMandibleGuideBaseModel": (
+          336.5020, 337.9618, [34.8597, 44.4189, 66.3528, 77.3131, -66.8327, -54.2666]
+        ),
+        "bothSidesMandibleGuideBaseModel": (
+          551.1822, 610.3361, [-25.8097, 44.4189, 66.3528, 101.4784, -85.0455, -54.2666]
+        ),
+      },
+    }
     parameterNode = self.logicBRP.getParameterNode()
-    leftSideMandibleGuideBaseModel = parameterNode.GetNodeReference("leftSideMandibleGuideBaseModel")
-    rightSideMandibleGuideBaseModel = parameterNode.GetNodeReference("rightSideMandibleGuideBaseModel")
-    bothSidesMandibleGuideBaseModel = parameterNode.GetNodeReference("bothSidesMandibleGuideBaseModel")
-    self.assertIsNotNone(leftSideMandibleGuideBaseModel)
-    self.assertIsNotNone(rightSideMandibleGuideBaseModel)
-    self.assertIsNotNone(bothSidesMandibleGuideBaseModel)
+    # ends on the default domain, the later sections use its guide bases
+    for mandibleGuideBasesDomain in ["Voxels", "Triangles", "Voxels"]:
+      if self.widgetBRP.ui.mandibleGuideBasesDomainComboBox.currentText != mandibleGuideBasesDomain:
+        self.widgetBRP.ui.mandibleGuideBasesDomainComboBox.currentText = mandibleGuideBasesDomain
+        # the guide bases are updated when the timer started by the combobox times out
+        self.assertTrue(self.logicBRP.updateMandibleGuideBasesTimer.isActive())
+        while self.logicBRP.updateMandibleGuideBasesTimer.isActive():
+          slicer.app.processEvents()
+      self.assertEqual(parameterNode.GetParameter("mandibleGuideBasesDomain"), mandibleGuideBasesDomain)
 
-    # mandible guide bases of TestPlanBRP
-    self.assertModelHasVolumeAreaAndBounds(
-      leftSideMandibleGuideBaseModel,
-      285.4942,
-      272.2933,
-      [-26.3657, -15.4882, 93.4067, 101.3192, -84.6881, -72.5476]
-    )
-    self.assertModelHasVolumeAreaAndBounds(
-      rightSideMandibleGuideBaseModel,
-      370.9365,
-      319.6118,
-      [35.0544, 44.7680, 66.5913, 76.9723, -66.9626, -54.5807]
-    )
-    self.assertModelHasVolumeAreaAndBounds(
-      bothSidesMandibleGuideBaseModel,
-      656.4308,
-      591.9051,
-      [-26.3657, 44.7680, 66.5913, 101.3192, -84.6881, -54.5807]
-    )
-    # the guide bases are computed in labelmap domain, so they are closed and the boolean operations accept them
-    self.assertModelIsClosedSurfaceWithEulerCharacteristic(leftSideMandibleGuideBaseModel, 2)
-    self.assertModelIsClosedSurfaceWithEulerCharacteristic(rightSideMandibleGuideBaseModel, 2)
+      for modelReferenceRole, (expectedVolume, expectedArea, expectedBounds) in expectedGuideBasesByDomain[mandibleGuideBasesDomain].items():
+        guideBaseModel = parameterNode.GetNodeReference(modelReferenceRole)
+        self.assertIsNotNone(guideBaseModel, msg=modelReferenceRole)
+        self.assertModelHasVolumeAreaAndBounds(guideBaseModel, expectedVolume, expectedArea, expectedBounds)
+      if mandibleGuideBasesDomain == "Voxels":
+        # the guide bases are computed in labelmap domain, so they are closed and the boolean operations accept them
+        self.assertModelIsClosedSurfaceWithEulerCharacteristic(parameterNode.GetNodeReference("leftSideMandibleGuideBaseModel"), 2)
+        self.assertModelIsClosedSurfaceWithEulerCharacteristic(parameterNode.GetNodeReference("rightSideMandibleGuideBaseModel"), 2)
 
     self.delayDisplay("CreateMandibleGuideBasesFromCurves test successful")
 
@@ -11493,6 +11655,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       ui.mandibleGuidebaseThicknessSpinBox,
       ui.leftSideMandibleGuideBaseCurvePlaceWidget,
       ui.rightSideMandibleGuideBaseCurvePlaceWidget,
+      ui.mandibleGuideBasesDomainComboBox,
       ui.useMandibleGuideBasesFromCurvesCheckBox,
       ui.mandibleScrewHoleCylinderRadiusSpinBox,
       ui.mandibleFiducialsPlaceWidget,
@@ -11876,6 +12039,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       "makeAllMandiblePlanesRotateTogether": "True",
       "mandibleBridgeRadius_mm": "3.0",
       "mandibleGuidebaseMargin_mm": "0.3",
+      "mandibleGuideBasesDomain": "Voxels",
       "mandibleGuidebaseThickness_mm": "4.0",
       "mandiblePlanesPositioningForMaximumBoneContact": "True",
       "mandibleScrewHoleCylinderRadius_mm": "1.5",

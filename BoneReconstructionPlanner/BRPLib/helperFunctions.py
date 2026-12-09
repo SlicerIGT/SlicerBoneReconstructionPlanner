@@ -1540,6 +1540,106 @@ def createGuideBaseOnPatchWithMarginAndThickness(
     return None
   return guideBasePolyData
 
+def createMarginSurfaceInsideBounds(
+    surfacePolyData,
+    bounds,
+    marginSizeMm,
+    maximumSpacingMm=None
+):
+  # Grows a closed surface by marginSizeMm in labelmap domain, but only inside
+  # a small box around bounds (plus padding). The returned closed surface is
+  # only meaningful inside that box: its walls are flat caps where the box cut
+  # the bone. Restricting the grid to the box is what keeps a very fine
+  # spacing affordable (the whole bone extent is never allocated).
+  maximumNumberOfVoxels = 50_000_000   # ~50 MB uint8 budget; tune as needed
+
+  # the grown surface at a point only depends on the bone within marginSizeMm
+  # of it, so 2*margin keeps the grown surface over bounds exact, and the extra
+  # mm leave a ring around it (e.g. for a curve cut to project its loop on)
+  pad = 2.0 * marginSizeMm + 3.0
+  boxBounds = [
+    bounds[0] - pad, bounds[1] + pad,
+    bounds[2] - pad, bounds[3] + pad,
+    bounds[4] - pad, bounds[5] + pad,
+  ]
+
+  # Clip the surface to the box before rasterizing it. vtkPolyDataToImageStencil
+  # visits every cell of its input for every slice, so feeding it the whole
+  # high resolution bone would dominate the computing time.
+  surfaceInsideBox = clipClosedSurfaceWithBoxBounds(surfacePolyData, boxBounds)
+
+  extentMm = [boxBounds[2 * i + 1] - boxBounds[2 * i] for i in range(3)]
+
+  # same spacing rule as createHollowWithMargin: half the margin so it does
+  # not snap to whole voxels, never coarser than the source segmentation, and
+  # coarsened only if the voxel budget is exceeded
+  affordableSpacing = (
+      extentMm[0] * extentMm[1] * extentMm[2] / maximumNumberOfVoxels
+  ) ** (1.0 / 3.0)
+  desiredSpacing = marginSizeMm / 2.0
+  if maximumSpacingMm is not None:
+    desiredSpacing = min(desiredSpacing, maximumSpacingMm)
+  fineSpacing = max(desiredSpacing, affordableSpacing)
+
+  if fineSpacing > marginSizeMm:
+    logging.warning(
+        f"createMarginSurfaceInsideBounds: margin {marginSizeMm}mm cannot be represented "
+        f"within the {maximumNumberOfVoxels} voxel budget for this geometry; "
+        f"using {fineSpacing:.3f}mm spacing (margin will be coarse).")
+
+  dims = [max(1, int(np.ceil(extentMm[i] / fineSpacing))) for i in range(3)]
+  origin = (boxBounds[0], boxBounds[2], boxBounds[4])
+  logging.info(
+      f"createMarginSurfaceInsideBounds: {dims[0]}x{dims[1]}x{dims[2]} voxels "
+      f"at {fineSpacing:.3f}mm spacing")
+  boneLabelmap = rasterizeClosedSurfaceOnIsotropicGrid(surfaceInsideBox, origin, fineSpacing, dims)
+
+  # Run the Margin effect on a temporary segmentation node whose own geometry
+  # IS the fine grid (see createHollowWithMargin for why the reference image
+  # geometry must be pinned and why the editor widget is a reused one)
+  marginSegmentID = "marginSurface"
+  tempSegmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode")
+  # keep it visible: the Margin effect asks with a modal dialog to show a hidden segment
+  tempSegmentationNode.CreateDefaultDisplayNodes()
+  tempSegmentationNode.GetSegmentation().AddEmptySegment(marginSegmentID, marginSegmentID)
+  slicer.vtkSlicerSegmentationsModuleLogic.SetBinaryLabelmapToSegment(
+      boneLabelmap, tempSegmentationNode, marginSegmentID,
+      slicer.vtkSlicerSegmentationsModuleLogic.MODE_REPLACE)
+  tempSegmentationNode.GetSegmentation().SetConversionParameter(
+      slicer.vtkSegmentationConverter.GetReferenceImageGeometryParameterName(),
+      slicer.vtkSegmentationConverter.SerializeImageGeometry(boneLabelmap))
+
+  segmentEditorWidget = _getReusableSegmentEditorWidget()
+  segmentEditorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
+  segmentEditorWidget.setMRMLSegmentEditorNode(segmentEditorNode)
+  segmentEditorWidget.setSegmentationNode(tempSegmentationNode)
+  segmentEditorNode.SetOverwriteMode(slicer.vtkMRMLSegmentEditorNode.OverwriteNone)
+  segmentEditorNode.SetMaskMode(slicer.vtkMRMLSegmentationNode.EditAllowedEverywhere)
+  segmentEditorNode.SetSourceVolumeIntensityMask(False)
+  segmentEditorNode.SetSelectedSegmentID(marginSegmentID)
+
+  segmentEditorWidget.setCurrentSegmentID(marginSegmentID)
+  segmentEditorWidget.setActiveEffectByName("Margin")
+  effect = segmentEditorWidget.activeEffect()
+  effect.setParameter("MarginSizeMm", str(marginSizeMm)) # positive = grow
+  effect.self().onApply()
+
+  # detach the reusable editor widget from the nodes before removing them
+  segmentEditorWidget.setActiveEffectByName("None")
+  segmentEditorWidget.setSegmentationNode(None)
+  segmentEditorWidget.setMRMLSegmentEditorNode(None)
+
+  tempSegmentationNode.GetSegmentation().CreateRepresentation(
+      slicer.vtkSegmentationConverter.GetSegmentationClosedSurfaceRepresentationName())
+  marginSurface = vtk.vtkPolyData()
+  slicer.vtkSlicerSegmentationsModuleLogic.GetSegmentClosedSurfaceRepresentation(
+      tempSegmentationNode, marginSegmentID, marginSurface)
+
+  slicer.mrmlScene.RemoveNode(segmentEditorNode)
+  slicer.mrmlScene.RemoveNode(tempSegmentationNode)
+
+  return marginSurface
+
 def createHollowWithMargin(
     segmentationNode,
     fibulaSegmentName,

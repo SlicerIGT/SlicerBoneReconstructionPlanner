@@ -75,6 +75,7 @@
     "lightingInterpolationMethod": "Gouraud",
     "lightingMode": "Lamp",
     "booleanOperationsBackend": "kigumi",
+    "mandibleGuideBasesDomain": "Voxels",
     "mandibleSideToRemove": "Removing right side",
     "mandibularSegment": "",
     "vesselsSegment": "",
