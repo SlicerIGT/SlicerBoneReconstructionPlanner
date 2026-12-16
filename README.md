@@ -315,7 +315,8 @@ This maybe useful for users that want to prebend plates with a 3D printed model.
 ![Screenshot from 2025-05-02 16-01-49](https://github.com/user-attachments/assets/7e9416be-1df4-49b2-a118-b1ea95e50597)
 
 ## Export the planning outputs
-- You may want to [export](https://slicer.readthedocs.io/en/latest/user_guide/data_loading_and_saving.html#export-data) the 3D models you created of mandible and fibula custom surgical guides, and the neomandible. Remember to select the ".stl" export format (which is the format used for 3D printers).
+- On the "Export Planning Outputs" section, click "Export surgical guides and neomandible as STL files" and choose a folder. The latest fibula surgical guide, the latest mandible surgical guide and the neomandible are saved there as ".stl" files (the format used for 3D printers), named after their models (e.g. "FibulaSurgicalGuidePrototype_2.stl"). The ones you have not created yet are skipped, and you are asked before files with the same name are overwritten.
+- Alternatively, you can [export](https://slicer.readthedocs.io/en/latest/user_guide/data_loading_and_saving.html#export-data) any of these 3D models by yourself. Remember to select the ".stl" export format.
 
 ## Visualization options
 

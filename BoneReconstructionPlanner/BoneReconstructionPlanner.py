@@ -189,7 +189,7 @@ def registerSampleData():
     # Download URL and target file name
     uris="https://github.com/SlicerIGT/SlicerBoneReconstructionPlanner/releases/download/TestingData/example_MandibleSurgicalGuidePrototype.stl",
     fileNames='example_MandibleSurgicalGuidePrototype.stl',
-    checksums = 'SHA256:1dca98df1c3d0b409daeaf08acf659ac503056b58e155939ba1e6e07c0f48200',
+    checksums = 'SHA256:645805038a74737a6a04017e3d6e786342b5e61d47c0f925789b7fed442bc187',
     # This node name will be used when the data set is loaded
     nodeNames='personalizedMandibleGuide'
   )
@@ -604,6 +604,9 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.exportVSPAnimationButton.setIcon(
       self.ui.exportVSPAnimationButton.style().standardIcon(qt.QStyle.SP_DialogSaveButton)
     )
+    self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.setIcon(
+      self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.style().standardIcon(qt.QStyle.SP_DialogSaveButton)
+    )
 
     self.ui.showMandiblePlanesToolButton.setIcon(qt.QIcon(visibilityIconPath))
     self.ui.showMandiblePlanesToolButton.setIconSize(qt.QSize(24,24))
@@ -851,6 +854,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.lockVSPButton.connect('toggled(bool)', self.onLockVSPButton)
     self.ui.playVSPAnimationButton.connect('toggled(bool)', self.onPlayVSPAnimationButton)
     self.ui.exportVSPAnimationButton.connect('clicked(bool)', self.onExportVSPAnimationButton)
+    self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.connect('clicked(bool)', self.onExportSurgicalGuidesAndNeomandibleAsSTLFilesButton)
     self.ui.neomandibleVisibilityButton.connect('toggled(bool)', self.onNeomandibleVisibilityButton)
     self.ui.fibulaNormalizationTransformButton.connect('toggled(bool)', self.onFibulaNormalizationTransformButton)
     self.ui.includeVesselsOnPlanCheckBox.connect('stateChanged(int)', self.updateParameterNodeFromGUI)
@@ -1766,6 +1770,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
       self._parameterNode.GetNodeReference("mandibleSurgicalGuidePrototypeModel") is not None
     )
 
+    self.updateExportSurgicalGuidesAndNeomandibleButtonEnabledStateAndToolTip()
+
     # the clearance changes the miterBoxes and it is used by the sawBoxes
     self.ui.clearanceFitPrintingToleranceSpinBox.enabled = (
       (not fibulaSurgicalGuideIsShown) and
@@ -2465,6 +2471,76 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     if not videoFilePath.lower().endswith(".mp4"):
       videoFilePath = videoFilePath + ".mp4"
     self.vspAnimation.exportVideo(videoFilePath)
+
+  def onExportSurgicalGuidesAndNeomandibleAsSTLFilesButton(self):
+    """
+    Callback function to export the latest fibula surgical guide, mandible surgical guide and neomandible
+    as STL files (the format used by 3D printers) to a folder chosen by the user
+    """
+    if (self.vspAnimation is not None) and self.vspAnimation.playing:
+      self.vspAnimation.stop(restore = True)
+
+    folderPath = qt.QFileDialog.getExistingDirectory(
+      slicer.util.mainWindow(),
+      "Export surgical guides and neomandible as STL files",
+      slicer.app.defaultScenePath
+    )
+    if folderPath == "":
+      return
+
+    latestSurgicalGuidesAndNeomandibleModels = self.logic.getLatestSurgicalGuidesAndNeomandibleModels()
+    stlFilePathsToOverwriteList = [
+      self.logic.getSTLFilePathOfModelInFolder(model, folderPath)
+      for description, model in latestSurgicalGuidesAndNeomandibleModels
+      if model is not None
+    ]
+    stlFilePathsToOverwriteList = [
+      stlFilePath for stlFilePath in stlFilePathsToOverwriteList if os.path.exists(stlFilePath)
+    ]
+    if len(stlFilePathsToOverwriteList) > 0:
+      overwriteAccepted = slicer.util.confirmOkCancelDisplay(
+        "These files already exist and will be overwritten:\n" +
+        "\n".join(os.path.basename(stlFilePath) for stlFilePath in stlFilePathsToOverwriteList),
+        windowTitle="Overwrite STL files"
+      )
+      if not overwriteAccepted:
+        return
+
+    with slicer.util.tryWithErrorDisplay("Failed to export the STL files.", waitCursor=True):
+      exportedSTLFilePathsList = self.logic.exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(folderPath)
+
+    exportResultText = (
+      "Exported to " + folderPath + ":\n" +
+      "\n".join(os.path.basename(stlFilePath) for stlFilePath in exportedSTLFilePathsList)
+    )
+    notCreatedDescriptionsList = [
+      description for description, model in latestSurgicalGuidesAndNeomandibleModels if model is None
+    ]
+    if len(notCreatedDescriptionsList) > 0:
+      exportResultText += "\n\nNot created yet, so not exported: " + ", ".join(notCreatedDescriptionsList)
+    slicer.util.infoDisplay(exportResultText, windowTitle="STL files exported")
+
+  def updateExportSurgicalGuidesAndNeomandibleButtonEnabledStateAndToolTip(self):
+    """
+    Enable the export button if at least one of the surgical guides or the neomandible exists
+    and name the ones that are not created yet on its tooltip
+    """
+    latestSurgicalGuidesAndNeomandibleModels = self.logic.getLatestSurgicalGuidesAndNeomandibleModels()
+    notCreatedDescriptionsList = [
+      description for description, model in latestSurgicalGuidesAndNeomandibleModels if model is None
+    ]
+    button = self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton
+    button.enabled = len(notCreatedDescriptionsList) < len(latestSurgicalGuidesAndNeomandibleModels)
+    if not button.enabled:
+      button.toolTip = "Create a surgical guide or the neomandible to enable this feature"
+      return
+    # the tooltip is set at once because Slicer may give it back as rich text (e.g. wrapped in <p>)
+    toolTip = (
+      "Export the latest fibula surgical guide, mandible surgical guide and neomandible as STL files for 3D printing"
+    )
+    if len(notCreatedDescriptionsList) > 0:
+      toolTip += " (not created yet: " + ", ".join(notCreatedDescriptionsList) + ")"
+    button.toolTip = toolTip
 
   def onVSPAnimationStateChanged(self, playing):
     """
@@ -7951,6 +8027,47 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     parameterNode.SetNodeReferenceID("mandibleReconstructionModel", mandibleReconstructionModel.GetID())
     parameterNode.SetParameter("neomandibleVisible", "True")
 
+  def getLatestSurgicalGuidesAndNeomandibleModels(self):
+    """
+    Returns the latest created fibula surgical guide, mandible surgical guide and neomandible, in that order,
+    as (description, model) pairs. The model is None if it was not created yet.
+    """
+    parameterNode = self.getParameterNode()
+    return [
+      ("fibula surgical guide", parameterNode.GetNodeReference("fibulaSurgicalGuidePrototypeModel")),
+      ("mandible surgical guide", parameterNode.GetNodeReference("mandibleSurgicalGuidePrototypeModel")),
+      ("neomandible", parameterNode.GetNodeReference("mandibleReconstructionModel")),
+    ]
+
+  def getSTLFilePathOfModelInFolder(self, model, folderPath):
+    """
+    The STL file is named after the model, without the characters that are not valid on file names
+    (the model ID is used if no character is left)
+    """
+    fileNameWithoutExtension = slicer.app.coreIOManager().forceFileNameValidCharacters(model.GetName())
+    if fileNameWithoutExtension == "":
+      fileNameWithoutExtension = model.GetID()
+    return os.path.join(folderPath, fileNameWithoutExtension + ".stl")
+
+  @saveExecutedMethodWithTelemetry
+  def exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(self, folderPath):
+    """
+    Export the latest created fibula surgical guide, mandible surgical guide and neomandible as STL files
+    (the format used by 3D printers) to folderPath. The ones not created yet are skipped.
+    The models are exported in their own coordinates (their parent transform, e.g. the fibula normalization, is not applied)
+    and their storage nodes are not changed, so saving the scene is not affected.
+    Returns the list of the exported file paths.
+    """
+    exportedSTLFilePathsList = []
+    for description, model in self.getLatestSurgicalGuidesAndNeomandibleModels():
+      if model is None:
+        continue
+      stlFilePath = self.getSTLFilePathOfModelInFolder(model, folderPath)
+      if not slicer.util.exportNode(model, stlFilePath, {}):
+        raise RuntimeError(f"Failed to export {model.GetName()} to {stlFilePath}")
+      exportedSTLFilePathsList.append(stlFilePath)
+    return exportedSTLFilePathsList
+
   def exportScaledFibulaPiecesForNeomandibleReconstructionToFolder(self, scaledFibulaPiecesFolder, scaleFactor=1.001, overlap=0.05):
     planeList = createListFromFolderName("Mandibular planes")
     transformedFibulaPiecesList = createListFromFolderName("Transformed Fibula Pieces")
@@ -8661,6 +8778,100 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       [2]*cylinderResolution,
       msg=f"{msg}: segments of each point"
     )
+
+  def test_ExportLatestSurgicalGuidesAndNeomandibleAsSTLFiles(self):
+    """CDash test that checks the export of the planning outputs as STL files: the latest created fibula surgical guide,
+    mandible surgical guide and neomandible are exported, named after them, and the ones not created yet are skipped.
+    The export button is enabled only if there is something to export. Spheres stand in for the planning outputs.
+    """
+    self.section_EnterBRP()
+    self.section_GetWidget()
+    self.section_GetLogic()
+
+    import shutil
+    exportFolderPath = os.path.join(slicer.app.temporaryPath, "BoneReconstructionPlannerExportSTLFilesTest")
+    if os.path.exists(exportFolderPath):
+      shutil.rmtree(exportFolderPath)
+    os.makedirs(exportFolderPath)
+
+    parameterNode = self.logicBRP.getParameterNode()
+    exportButton = self.widgetBRP.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton
+
+    # nothing was created yet
+    slicer.app.processEvents()
+    self.assertFalse(exportButton.enabled)
+    self.assertEqual(
+      self.logicBRP.exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(exportFolderPath),
+      []
+    )
+    self.assertEqual(os.listdir(exportFolderPath), [])
+
+    # the fibula surgical guide was created twice and the mandible surgical guide once, the neomandible was not created
+    firstFibulaSurgicalGuide = self.createSphereModel("FibulaSurgicalGuidePrototype", [0.0, 0.0, 0.0], 10.0)
+    parameterNode.SetNodeReferenceID("fibulaSurgicalGuidePrototypeModel", firstFibulaSurgicalGuide.GetID())
+    latestFibulaSurgicalGuide = self.createSphereModel("FibulaSurgicalGuidePrototype_1", [30.0, 0.0, 0.0], 12.0)
+    parameterNode.SetNodeReferenceID("fibulaSurgicalGuidePrototypeModel", latestFibulaSurgicalGuide.GetID())
+    mandibleSurgicalGuide = self.createSphereModel("MandibleSurgicalGuidePrototype", [0.0, 40.0, 0.0], 8.0)
+    parameterNode.SetNodeReferenceID("mandibleSurgicalGuidePrototypeModel", mandibleSurgicalGuide.GetID())
+    slicer.app.processEvents()
+
+    self.assertTrue(exportButton.enabled)
+    self.assertIn("(not created yet: neomandible)", exportButton.toolTip)
+
+    exportedSTLFilePathsList = self.logicBRP.exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(exportFolderPath)
+    self.assertEqual(
+      exportedSTLFilePathsList,
+      [
+        os.path.join(exportFolderPath, "FibulaSurgicalGuidePrototype_1.stl"),
+        os.path.join(exportFolderPath, "MandibleSurgicalGuidePrototype.stl"),
+      ]
+    )
+    self.assertEqual(
+      sorted(os.listdir(exportFolderPath)),
+      ["FibulaSurgicalGuidePrototype_1.stl", "MandibleSurgicalGuidePrototype.stl"]
+    )
+    for model, stlFilePath in zip([latestFibulaSurgicalGuide, mandibleSurgicalGuide], exportedSTLFilePathsList):
+      exportedModel = slicer.util.loadModel(stlFilePath)
+      self.assertModelsAreGeometricallyEqual(model, exportedModel)
+      slicer.mrmlScene.RemoveNode(exportedModel)
+
+    # characters that are not valid on file names are left out, so the file is written inside the folder
+    shutil.rmtree(exportFolderPath)
+    os.makedirs(exportFolderPath)
+    latestFibulaSurgicalGuide.SetName("Fibula/Surgical:Guide")
+    exportedSTLFilePathsList = self.logicBRP.exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(exportFolderPath)
+    fibulaSurgicalGuideSTLFilePath = exportedSTLFilePathsList[0]
+    self.assertEqual(os.path.dirname(fibulaSurgicalGuideSTLFilePath), exportFolderPath)
+    self.assertNotIn("/", os.path.basename(fibulaSurgicalGuideSTLFilePath))
+    self.assertNotIn(":", os.path.basename(fibulaSurgicalGuideSTLFilePath))
+    self.assertTrue(os.path.exists(fibulaSurgicalGuideSTLFilePath))
+    self.assertEqual(len(os.listdir(exportFolderPath)), 2)
+
+    # deleting the mandible surgical guide leaves only the fibula surgical guide to export
+    slicer.mrmlScene.RemoveNode(mandibleSurgicalGuide)
+    slicer.app.processEvents()
+    self.assertTrue(exportButton.enabled)
+    self.assertIn("(not created yet: mandible surgical guide, neomandible)", exportButton.toolTip)
+
+    # deleting the fibula surgical guide leaves nothing to export
+    slicer.mrmlScene.RemoveNode(latestFibulaSurgicalGuide)
+    slicer.app.processEvents()
+    self.assertFalse(exportButton.enabled)
+
+    shutil.rmtree(exportFolderPath)
+
+  def createSphereModel(self, name, center, radius):
+    """Closed sphere model with a display node, it stands in for a planning output"""
+    sphereSource = vtk.vtkSphereSource()
+    sphereSource.SetCenter(center)
+    sphereSource.SetRadius(radius)
+    sphereSource.SetThetaResolution(32)
+    sphereSource.SetPhiResolution(32)
+    sphereSource.Update()
+    sphereModel = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", name)
+    sphereModel.CreateDefaultDisplayNodes()
+    sphereModel.SetAndObservePolyData(sphereSource.GetOutput())
+    return sphereModel
 
   def test_FullWorkflow(self):
     """CDash test that checks full workflow from data loading, going through virtual surgical plan till getting neomandible and surgical guides 3D models.
@@ -11970,18 +12181,24 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       shutil.rmtree(exportFolderPath)
     os.makedirs(exportFolderPath)
 
-    # 3D printable models in the format used by 3D printers
+    # 3D printable models in the format used by 3D printers: the latest surgical guides and the neomandible
     parameterNode = self.logicBRP.getParameterNode()
     planningOutputsList = [
       parameterNode.GetNodeReference("fibulaSurgicalGuidePrototypeModel"),
       parameterNode.GetNodeReference("mandibleSurgicalGuidePrototypeModel"),
       parameterNode.GetNodeReference("mandibleReconstructionModel"),
     ]
-    for planningOutput in planningOutputsList:
-      stlFilePath = os.path.join(exportFolderPath, planningOutput.GetName() + ".stl")
-      self.assertTrue(
-        slicer.util.exportNode(planningOutput, stlFilePath, {})
-      )
+    exportButton = self.widgetBRP.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton
+    self.assertTrue(exportButton.enabled)
+    self.assertNotIn("not created yet", exportButton.toolTip)
+
+    exportedSTLFilePathsList = self.logicBRP.exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder(exportFolderPath)
+    self.assertEqual(
+      exportedSTLFilePathsList,
+      [os.path.join(exportFolderPath, planningOutput.GetName() + ".stl") for planningOutput in planningOutputsList]
+    )
+    self.assertEqual(len(os.listdir(exportFolderPath)), len(planningOutputsList))
+    for planningOutput, stlFilePath in zip(planningOutputsList, exportedSTLFilePathsList):
       self.assertTrue(os.path.exists(stlFilePath))
       exportedPlanningOutput = slicer.util.loadModel(stlFilePath)
       self.assertModelsAreGeometricallyEqual(planningOutput, exportedPlanningOutput)

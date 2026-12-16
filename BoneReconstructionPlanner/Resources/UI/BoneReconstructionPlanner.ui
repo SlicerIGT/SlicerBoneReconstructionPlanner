@@ -3090,6 +3090,32 @@ surgical guide</string>
     </widget>
    </item>
    <item>
+    <widget class="ctkCollapsibleButton" name="exportPlanningOutputsCollapsibleButton">
+     <property name="text">
+      <string>Export Planning Outputs</string>
+     </property>
+     <property name="contentsFrameShape">
+      <enum>QFrame::NoFrame</enum>
+     </property>
+     <layout class="QVBoxLayout" name="exportPlanningOutputsLayout">
+      <item>
+       <widget class="QPushButton" name="exportSurgicalGuidesAndNeomandibleAsSTLFilesButton">
+        <property name="enabled">
+         <bool>false</bool>
+        </property>
+        <property name="toolTip">
+         <string>Create a surgical guide or the neomandible to enable this feature</string>
+        </property>
+        <property name="text">
+         <string>Export surgical guides and
+neomandible as STL files</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
     <widget class="ctkCollapsibleButton" name="CollapsibleButton_3">
      <property name="text">
       <string>Settings</string>
