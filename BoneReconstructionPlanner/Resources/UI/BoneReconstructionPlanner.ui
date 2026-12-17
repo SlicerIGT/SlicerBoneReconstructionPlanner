@@ -3090,14 +3090,38 @@ surgical guide</string>
     </widget>
    </item>
    <item>
-    <widget class="ctkCollapsibleButton" name="exportPlanningOutputsCollapsibleButton">
+    <widget class="ctkCollapsibleButton" name="saveAndExportCollapsibleButton">
      <property name="text">
-      <string>Export Planning Outputs</string>
+      <string>Save and Export</string>
      </property>
      <property name="contentsFrameShape">
       <enum>QFrame::NoFrame</enum>
      </property>
-     <layout class="QVBoxLayout" name="exportPlanningOutputsLayout">
+     <layout class="QVBoxLayout" name="saveAndExportLayout">
+      <item>
+       <layout class="QHBoxLayout" name="planFileButtonsLayout">
+        <item>
+         <widget class="QPushButton" name="savePlanButton">
+          <property name="toolTip">
+           <string>Save the whole scene (CTs, segmentations, plan and surgical guides) as one .mrb file</string>
+          </property>
+          <property name="text">
+           <string>Save plan...</string>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QPushButton" name="loadPlanButton">
+          <property name="toolTip">
+           <string>Close the current scene and load a plan saved as a .mrb file</string>
+          </property>
+          <property name="text">
+           <string>Load plan...</string>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
       <item>
        <widget class="QPushButton" name="exportSurgicalGuidesAndNeomandibleAsSTLFilesButton">
         <property name="enabled">

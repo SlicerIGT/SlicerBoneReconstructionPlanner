@@ -219,7 +219,9 @@ To have in mind: every once in a while, you can enter the Extensions Manager and
 
 
 ## Saving the scene
-- [Save](https://slicer.readthedocs.io/en/latest/user_guide/data_loading_and_saving.html#save-data) the surgical plan when you make relevant progress such as finishing the virtual surgical planning or creating the fibula or mandible guide. We suggest using the "Save scene as single file (.mrb file format)", then you can save your progress with different names "example_plan_v01.mrb", "example_plan_v02.mrb", etc
+- Save the surgical plan when you make relevant progress such as finishing the virtual surgical planning or creating the fibula or mandible guide. On the "Save and Export" section, click "Save plan..." and choose a file name. The whole scene (CTs, segmentations, plan and surgical guides) is saved as a single ".mrb" file. The next version of the last saved or loaded plan is suggested (e.g. "example_plan_v02.mrb" after "example_plan_v01.mrb"), so you keep your progress in different files.
+- To continue a saved plan, click "Load plan..." on the same section and choose its ".mrb" file. The current scene is closed before loading the plan, so if it has data you are asked whether to save it first.
+- Alternatively, you can [save](https://slicer.readthedocs.io/en/latest/user_guide/data_loading_and_saving.html#save-data) the scene by yourself. We suggest using the "Save scene as single file (.mrb file format)".
 
 
 ## Segmentation (Preparation for Virtual Surgical Planning)
@@ -315,7 +317,7 @@ This maybe useful for users that want to prebend plates with a 3D printed model.
 ![Screenshot from 2025-05-02 16-01-49](https://github.com/user-attachments/assets/7e9416be-1df4-49b2-a118-b1ea95e50597)
 
 ## Export the planning outputs
-- On the "Export Planning Outputs" section, click "Export surgical guides and neomandible as STL files" and choose a folder. The latest fibula surgical guide, the latest mandible surgical guide and the neomandible are saved there as ".stl" files (the format used for 3D printers), named after their models (e.g. "FibulaSurgicalGuidePrototype_2.stl"). The ones you have not created yet are skipped, and you are asked before files with the same name are overwritten.
+- On the "Save and Export" section, click "Export surgical guides and neomandible as STL files" and choose a folder. The latest fibula surgical guide, the latest mandible surgical guide and the neomandible are saved there as ".stl" files (the format used for 3D printers), named after their models (e.g. "FibulaSurgicalGuidePrototype_2.stl"). The ones you have not created yet are skipped, and you are asked before files with the same name are overwritten.
 - Alternatively, you can [export](https://slicer.readthedocs.io/en/latest/user_guide/data_loading_and_saving.html#export-data) any of these 3D models by yourself. Remember to select the ".stl" export format.
 
 ## Visualization options

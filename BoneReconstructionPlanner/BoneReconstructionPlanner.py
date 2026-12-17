@@ -517,6 +517,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.sceneImportInProgress = False
     self.pristinePlanFolderIDBeforeSceneImport = 0
     self.vspAnimation = None
+    # the .mrb file the plan was last saved to or loaded from with the "Save plan" and "Load plan" buttons
+    self.planFilePathOfLastSaveOrLoad = ""
 
   def setup(self):
     """
@@ -606,6 +608,12 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     )
     self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.setIcon(
       self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.style().standardIcon(qt.QStyle.SP_DialogSaveButton)
+    )
+    self.ui.savePlanButton.setIcon(
+      self.ui.savePlanButton.style().standardIcon(qt.QStyle.SP_DialogSaveButton)
+    )
+    self.ui.loadPlanButton.setIcon(
+      self.ui.loadPlanButton.style().standardIcon(qt.QStyle.SP_DialogOpenButton)
     )
 
     self.ui.showMandiblePlanesToolButton.setIcon(qt.QIcon(visibilityIconPath))
@@ -855,6 +863,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.playVSPAnimationButton.connect('toggled(bool)', self.onPlayVSPAnimationButton)
     self.ui.exportVSPAnimationButton.connect('clicked(bool)', self.onExportVSPAnimationButton)
     self.ui.exportSurgicalGuidesAndNeomandibleAsSTLFilesButton.connect('clicked(bool)', self.onExportSurgicalGuidesAndNeomandibleAsSTLFilesButton)
+    self.ui.savePlanButton.connect('clicked(bool)', self.onSavePlanButton)
+    self.ui.loadPlanButton.connect('clicked(bool)', self.onLoadPlanButton)
     self.ui.neomandibleVisibilityButton.connect('toggled(bool)', self.onNeomandibleVisibilityButton)
     self.ui.fibulaNormalizationTransformButton.connect('toggled(bool)', self.onFibulaNormalizationTransformButton)
     self.ui.includeVesselsOnPlanCheckBox.connect('stateChanged(int)', self.updateParameterNodeFromGUI)
@@ -1512,6 +1522,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     """
     Called just after the scene is closed.
     """
+    # the next saved plan must not suggest overwriting (a version of) the closed one
+    self.planFilePathOfLastSaveOrLoad = ""
     # If this module is shown while the scene is closed then recreate a new parameter node immediately
     if self.parent.isEntered:
       self.initializeParameterNode()
@@ -2541,6 +2553,146 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     if len(notCreatedDescriptionsList) > 0:
       toolTip += " (not created yet: " + ", ".join(notCreatedDescriptionsList) + ")"
     button.toolTip = toolTip
+
+  def onSavePlanButton(self):
+    """
+    Callback function to save the whole scene (i.e. the plan) as a .mrb file chosen by the user
+    """
+    self.askPlanFilePathAndSavePlan()
+
+  def onLoadPlanButton(self):
+    """
+    Callback function to close the current scene and load a plan saved as a .mrb file chosen by the user.
+    If the current scene has unsaved changes the user is asked to save them first.
+    """
+    planFilePath = qt.QFileDialog.getOpenFileName(
+      slicer.util.mainWindow(),
+      "Load plan",
+      self.getFolderOfLastPlanFileOrDefaultScenePath(),
+      "Slicer scene (*.mrb *.mrml)"
+    )
+    if planFilePath == "":
+      return
+    if not self.askToSavePlanBeforeClosingTheScene():
+      return
+    with slicer.util.tryWithErrorDisplay("Failed to load the plan.", waitCursor=True):
+      self.loadPlanFromFile(planFilePath)
+
+  def getFolderOfLastPlanFileOrDefaultScenePath(self):
+    """
+    Folder of the plan file last saved or loaded, the default scene folder of Slicer if there is none
+    """
+    if self.planFilePathOfLastSaveOrLoad != "":
+      return os.path.dirname(self.planFilePathOfLastSaveOrLoad)
+    return slicer.app.defaultScenePath
+
+  def getSuggestedPlanFilePathForSaving(self):
+    """
+    Next version of the plan file last saved or loaded (e.g. "case_v03.mrb" gives "case_v04.mrb"),
+    so that the saved versions of the plan are kept, as the README suggests.
+    Without one, "BRP_Case_v01.mrb" in the default scene folder of Slicer.
+    """
+    lastPlanFilePath = self.planFilePathOfLastSaveOrLoad
+    if lastPlanFilePath == "":
+      # e.g. the scene was saved as a .mrb file with the "Save" dialog of Slicer
+      sceneURL = slicer.mrmlScene.GetURL()
+      if sceneURL and sceneURL.lower().endswith(".mrb") and os.path.exists(sceneURL):
+        lastPlanFilePath = sceneURL
+    if lastPlanFilePath != "":
+      return self.logic.getNextVersionOfPlanFilePath(lastPlanFilePath)
+    defaultPlanFilePath = os.path.join(slicer.app.defaultScenePath, "BRP_Case_v01.mrb")
+    if not os.path.exists(defaultPlanFilePath):
+      return defaultPlanFilePath
+    return self.logic.getNextVersionOfPlanFilePath(defaultPlanFilePath)
+
+  def askPlanFilePathAndSavePlan(self):
+    """
+    Ask the user where to save the plan, suggesting its next version, and save it.
+    Returns True if the plan was saved.
+    """
+    planFilePath = qt.QFileDialog.getSaveFileName(
+      slicer.util.mainWindow(),
+      "Save plan",
+      self.getSuggestedPlanFilePathForSaving(),
+      "Medical Reality Bundle (*.mrb)"
+    )
+    if planFilePath == "":
+      return False
+    if not planFilePath.lower().endswith(".mrb"):
+      planFilePath = planFilePath + ".mrb"
+      # the file dialog only asked about overwriting the file name without the extension
+      if os.path.exists(planFilePath):
+        overwriteAccepted = slicer.util.confirmOkCancelDisplay(
+          "This file already exists and will be overwritten:\n" + os.path.basename(planFilePath),
+          windowTitle="Overwrite plan file"
+        )
+        if not overwriteAccepted:
+          return False
+
+    with slicer.util.tryWithErrorDisplay("Failed to save the plan.", waitCursor=True):
+      self.savePlanToFile(planFilePath)
+      return True
+    return False
+
+  def savePlanToFile(self, planFilePath):
+    """
+    Save the whole scene (i.e. the plan) as a .mrb file and remember its path to suggest its next version
+    """
+    # the animation changes the visibility and transforms of the plan objects, save the plan as it is without it
+    if (self.vspAnimation is not None) and self.vspAnimation.playing:
+      self.vspAnimation.stop(restore = True)
+    self.logic.savePlanToFile(planFilePath)
+    self.planFilePathOfLastSaveOrLoad = planFilePath
+    slicer.util.showStatusMessage("Plan saved to " + planFilePath, 5000)
+
+  def askToSavePlanBeforeClosingTheScene(self):
+    """
+    If closing the scene would lose unsaved changes, ask the user to save the plan, discard the changes or cancel.
+    Returns True if the scene can be closed.
+    """
+    modifiedNodesList = self.logic.getModifiedNodesThatWouldBeLostByClosingTheScene()
+    if len(modifiedNodesList) == 0:
+      return True
+
+    # kept as a local variable (not deleted on close) so that clickedButton() can be queried after exec()
+    confirmCloseMessageBox = ctk.ctkMessageBox(slicer.util.mainWindow())
+    confirmCloseMessageBox.setWindowTitle("Save plan before loading another one?")
+    confirmCloseMessageBox.setText(
+      "The current scene will be closed to load the plan. Do you want to save it first?"
+    )
+    discardButton = confirmCloseMessageBox.addButton("Close without saving and load", qt.QMessageBox.AcceptRole)
+    saveButton = confirmCloseMessageBox.addButton("Save plan...", qt.QMessageBox.RejectRole)
+    confirmCloseMessageBox.addButton(qt.QMessageBox.Cancel)
+    confirmCloseMessageBox.setDetailedText(
+      "Modified:\n" + "\n".join("- " + (node.GetName() or node.GetID()) for node in modifiedNodesList)
+    )
+    confirmCloseMessageBox.setIcon(qt.QMessageBox.Question)
+    confirmCloseMessageBox.exec()
+
+    # the clicked button identifies the choice, exec() returns an opaque value for custom buttons
+    clickedButton = confirmCloseMessageBox.clickedButton()
+    if clickedButton == discardButton:
+      return True
+    if clickedButton == saveButton:
+      return self.askPlanFilePathAndSavePlan()
+    # Cancel or dialog closed
+    return False
+
+  def loadPlanFromFile(self, planFilePath):
+    """
+    Close the current scene and load the plan saved on planFilePath (a .mrb or .mrml file).
+    While this module is shown, the observers of the current plan objects are removed before the scene is closed
+    and the ones of the loaded plan objects are added after it is loaded, as if the user left and opened the module.
+    """
+    moduleIsShown = self.parent.isEntered
+    if moduleIsShown:
+      self.exit()
+    try:
+      self.logic.loadPlanFromFileClosingTheCurrentScene(planFilePath)
+    finally:
+      if moduleIsShown:
+        self.enter()
+    self.planFilePathOfLastSaveOrLoad = planFilePath
 
   def onVSPAnimationStateChanged(self, playing):
     """
@@ -8068,6 +8220,95 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       exportedSTLFilePathsList.append(stlFilePath)
     return exportedSTLFilePathsList
 
+  def getNextVersionOfPlanFilePath(self, planFilePath):
+    """
+    Path of the next version of a plan file, in the same folder and as a .mrb file:
+    "case_v03.mrb" gives "case_v04.mrb" (the zero padding is kept, "case_v09.mrb" gives "case_v10.mrb")
+    and a name without version, e.g. "case.mrb", gives "case_v02.mrb" because it counts as the first version.
+    The version number keeps increasing while the file exists, so the suggested file is never overwritten.
+    """
+    import re
+    folderPath = os.path.dirname(planFilePath)
+    fileNameWithoutExtension = os.path.splitext(os.path.basename(planFilePath))[0]
+    versionMatch = re.match(r"^(.*[_\- ][vV])(\d+)$", fileNameWithoutExtension)
+    if versionMatch:
+      fileNamePrefix = versionMatch.group(1)
+      versionNumberText = versionMatch.group(2)
+      version = int(versionNumberText) + 1
+    else:
+      fileNamePrefix = fileNameWithoutExtension + "_v"
+      versionNumberText = "01"
+      version = 2
+    versionDigits = len(versionNumberText)
+    nextPlanFilePath = os.path.join(folderPath, f"{fileNamePrefix}{version:0{versionDigits}d}.mrb")
+    while os.path.exists(nextPlanFilePath):
+      version += 1
+      nextPlanFilePath = os.path.join(folderPath, f"{fileNamePrefix}{version:0{versionDigits}d}.mrb")
+    return nextPlanFilePath
+
+  @saveExecutedMethodWithTelemetry
+  def savePlanToFile(self, planFilePath):
+    """
+    Save the whole scene (CTs, segmentations, plan and surgical guides) to planFilePath,
+    as a single .mrb file (Medical Reality Bundle)
+    """
+    if not slicer.util.saveScene(planFilePath, {}):
+      raise RuntimeError(f"Failed to save the plan to {planFilePath}")
+
+  @saveExecutedMethodWithTelemetry
+  def loadPlanFromFileClosingTheCurrentScene(self, planFilePath):
+    """
+    Close the current scene and load the plan (i.e. the scene) saved on planFilePath, a .mrb or .mrml file.
+    The scene is closed so that the loaded plan is not mixed with the current one.
+    Raises RuntimeError if the plan can't be loaded.
+    """
+    if not os.path.isfile(planFilePath):
+      raise RuntimeError(f"The plan file does not exist: {planFilePath}")
+    # Closed as "File > Close scene" does and then loaded, not with the "clear" loading option: that option closes
+    # and imports in batch processing mode, so the subject hierarchy of the loaded plan would only be created after
+    # the import ends and BRP would create a second plan folder while updating its GUI at the end of the import
+    slicer.mrmlScene.Clear(0)
+    slicer.mrmlScene.SetURL("")
+    slicer.util.loadScene(planFilePath)
+
+  def getModifiedNodesThatWouldBeLostByClosingTheScene(self):
+    """
+    Nodes modified since the scene was loaded or saved, the same check as the "Close scene" of Slicer.
+    Empty if the scene has nothing to save, e.g. only the pristine plan created when the module is opened.
+    Slicer marks the data of the scene as modified after saving or loading a .mrb file (its data files are
+    only in the bundle), so in practice the list is not empty while a plan with data is open: unsaved work
+    is never lost without asking.
+    """
+    scene = slicer.mrmlScene
+    shNode = scene.GetSubjectHierarchyNode()
+    BRPFolderID = shNode.GetItemByName("BoneReconstructionPlanner")
+    nodeIDsOfPristinePlan = set()
+    if BRPFolderID and self.isFolderOfPristinePlan(BRPFolderID):
+      childIDs = vtk.vtkIdList()
+      shNode.GetItemChildren(BRPFolderID, childIDs, True)
+      for i in range(childIDs.GetNumberOfIds()):
+        dataNode = shNode.GetItemDataNode(childIDs.GetId(i))
+        if dataNode is not None:
+          nodeIDsOfPristinePlan.add(dataNode.GetID())
+    sceneHasDisplayableNodesOutsidePristinePlan = any(
+      (not displayableNode.GetHideFromEditors()) and (displayableNode.GetID() not in nodeIDsOfPristinePlan)
+      for displayableNode in slicer.util.getNodesByClass("vtkMRMLDisplayableNode")
+    )
+    if not sceneHasDisplayableNodesOutsidePristinePlan:
+      return []
+
+    modifiedStorableNodes = vtk.vtkCollection()
+    scene.GetStorableNodesModifiedSinceRead(modifiedStorableNodes)
+    modifiedNodesInScene = vtk.vtkCollection()
+    scene.GetModifiedSinceRead(modifiedNodesInScene)
+    modifiedNodesList = []
+    for collection in [modifiedStorableNodes, modifiedNodesInScene]:
+      for i in range(collection.GetNumberOfItems()):
+        node = collection.GetItemAsObject(i)
+        if node not in modifiedNodesList:
+          modifiedNodesList.append(node)
+    return modifiedNodesList
+
   def exportScaledFibulaPiecesForNeomandibleReconstructionToFolder(self, scaledFibulaPiecesFolder, scaleFactor=1.001, overlap=0.05):
     planeList = createListFromFolderName("Mandibular planes")
     transformedFibulaPiecesList = createListFromFolderName("Transformed Fibula Pieces")
@@ -8860,6 +9101,172 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     shutil.rmtree(exportFolderPath)
 
+  def test_SavePlanAndLoadItBack(self):
+    """CDash test that checks the "Save plan" and "Load plan" buttons logic: the next version of the plan file is
+    suggested without overwriting existing files, the whole plan is saved as a .mrb file and loading it closes the
+    current scene, restores the plan and attaches BRP to the loaded plan objects as if the module was opened.
+    A sphere stands in for a planning output.
+    """
+    self.section_EnterBRP()
+    self.section_GetWidget()
+    self.section_GetLogic()
+
+    import shutil
+    planFolderPath = os.path.join(slicer.app.temporaryPath, "BoneReconstructionPlannerSaveLoadPlanTest")
+    if os.path.exists(planFolderPath):
+      shutil.rmtree(planFolderPath)
+    os.makedirs(planFolderPath)
+
+    # next version of the plan file
+    self.delayDisplay('Checking the suggested next version of the plan file')
+    def pathInPlanFolder(fileName):
+      return os.path.join(planFolderPath, fileName)
+    nextVersionsDict = {
+      "case_v03.mrb": "case_v04.mrb",
+      "case_v09.mrb": "case_v10.mrb",
+      "case_v1.mrb": "case_v2.mrb",
+      "case-V7.mrb": "case-V8.mrb",
+      "case v12.mrb": "case v13.mrb",
+      "case.mrb": "case_v02.mrb",
+      "plan2.mrb": "plan2_v02.mrb",
+      "2026-12-16-Scene.mrml": "2026-12-16-Scene_v02.mrb",
+    }
+    for fileName, nextVersionFileName in nextVersionsDict.items():
+      self.assertEqual(
+        self.logicBRP.getNextVersionOfPlanFilePath(pathInPlanFolder(fileName)),
+        pathInPlanFolder(nextVersionFileName),
+        fileName
+      )
+    # existing files are never suggested
+    open(pathInPlanFolder("case_v04.mrb"), "w").close()
+    self.assertEqual(
+      self.logicBRP.getNextVersionOfPlanFilePath(pathInPlanFolder("case_v03.mrb")),
+      pathInPlanFolder("case_v05.mrb")
+    )
+    os.remove(pathInPlanFolder("case_v04.mrb"))
+
+    # with only the pristine plan created when the module is opened there is nothing to save before closing the scene
+    slicer.app.processEvents()
+    self.assertEqual(self.logicBRP.getModifiedNodesThatWouldBeLostByClosingTheScene(), [])
+
+    # plan to save
+    parameterNode = self.logicBRP.getParameterNode()
+    savedParameterValuesDict = {
+      "sawBoxSlotWidth_mm": "1.7",
+      "securityMarginOfFibulaPieces_mm": "2.5",
+    }
+    # set through the parameter node, setting the widgets would start updating the miter boxes and guide bases
+    wasModified = parameterNode.StartModify()
+    for parameterName, parameterValue in savedParameterValuesDict.items():
+      parameterNode.SetParameter(parameterName, parameterValue)
+    parameterNode.EndModify(wasModified)
+    mandibularCurvePointsList = [[0.0, 0.0, 0.0], [20.0, 10.0, 0.0], [40.0, 0.0, 0.0]]
+    mandibularCurve = self.logicBRP.getMandibularCurve()
+    for point in mandibularCurvePointsList:
+      mandibularCurve.AddControlPoint(point)
+    # only one point, the second one would center the fibula line on the fibula model
+    fibulaLinePoint = [5.0, 6.0, 7.0]
+    self.logicBRP.getFibulaLine().AddControlPoint(fibulaLinePoint)
+    fibulaSurgicalGuide = self.createSphereModel("FibulaSurgicalGuidePrototype", [0.0, 0.0, 0.0], 10.0)
+    parameterNode.SetNodeReferenceID("fibulaSurgicalGuidePrototypeModel", fibulaSurgicalGuide.GetID())
+    savedFibulaSurgicalGuidePolyData = vtk.vtkPolyData()
+    savedFibulaSurgicalGuidePolyData.DeepCopy(fibulaSurgicalGuide.GetPolyData())
+    slicer.app.processEvents()
+    self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 1.7)
+    modifiedNodesList = self.logicBRP.getModifiedNodesThatWouldBeLostByClosingTheScene()
+    self.assertIn(fibulaSurgicalGuide, modifiedNodesList)
+
+    # save the plan
+    self.delayDisplay('Saving the plan')
+    planFilePath = pathInPlanFolder("BRPSaveLoadTest_v01.mrb")
+    self.widgetBRP.savePlanToFile(planFilePath)
+    self.assertTrue(os.path.exists(planFilePath))
+    self.assertEqual(self.widgetBRP.planFilePathOfLastSaveOrLoad, planFilePath)
+    self.assertEqual(self.widgetBRP.getSuggestedPlanFilePathForSaving(), pathInPlanFolder("BRPSaveLoadTest_v02.mrb"))
+
+    # change the plan after saving it
+    wasModified = parameterNode.StartModify()
+    parameterNode.SetParameter("sawBoxSlotWidth_mm", "3.3")
+    parameterNode.SetParameter("securityMarginOfFibulaPieces_mm", "4.4")
+    parameterNode.EndModify(wasModified)
+    mandibularCurve.RemoveAllControlPoints()
+    slicer.mrmlScene.RemoveNode(fibulaSurgicalGuide)
+    slicer.app.processEvents()
+    self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 3.3)
+
+    # load the saved plan
+    self.delayDisplay('Loading the saved plan')
+    self.widgetBRP.loadPlanFromFile(planFilePath)
+    slicer.app.processEvents()
+    self.assertEqual(self.widgetBRP.planFilePathOfLastSaveOrLoad, planFilePath)
+    # an error while updating the GUI would leave it frozen
+    self.assertFalse(self.widgetBRP._updatingGUIFromParameterNode)
+    self.assertFalse(self.widgetBRP.sceneImportInProgress)
+
+    # the loaded plan replaced the current one, so there is only one plan
+    parameterNode = self.logicBRP.getParameterNode()
+    parameterNodesOfBRPList = [
+      scriptedModuleNode for scriptedModuleNode in slicer.util.getNodesByClass("vtkMRMLScriptedModuleNode")
+      if scriptedModuleNode.GetAttribute("ModuleName") == parameterNode.GetAttribute("ModuleName")
+    ]
+    self.assertEqual(parameterNodesOfBRPList, [parameterNode])
+    shNode = slicer.mrmlScene.GetSubjectHierarchyNode()
+    allItemIDs = vtk.vtkIdList()
+    shNode.GetItemChildren(shNode.GetSceneItemID(), allItemIDs, True)
+    planFolderItemIDsList = [
+      allItemIDs.GetId(i) for i in range(allItemIDs.GetNumberOfIds())
+      if shNode.GetItemName(allItemIDs.GetId(i)) == "BoneReconstructionPlanner"
+    ]
+    self.assertEqual(len(planFolderItemIDsList), 1)
+    self.assertEqual(len(slicer.util.getNodes("mandibularCurve*")), 1)
+    self.assertEqual(len(slicer.util.getNodes("fibulaLine*")), 1)
+
+    # the loaded plan is the saved one
+    for parameterName, parameterValue in savedParameterValuesDict.items():
+      self.assertEqual(parameterNode.GetParameter(parameterName), parameterValue, parameterName)
+    loadedMandibularCurve = self.logicBRP.getMandibularCurve()
+    self.assertEqual(loadedMandibularCurve.GetNumberOfControlPoints(), len(mandibularCurvePointsList))
+    for pointIndex, point in enumerate(mandibularCurvePointsList):
+      np.testing.assert_allclose(loadedMandibularCurve.GetNthControlPointPosition(pointIndex), point, atol=1e-6)
+    loadedFibulaLine = self.logicBRP.getFibulaLine()
+    self.assertEqual(loadedFibulaLine.GetNumberOfControlPoints(), 1)
+    np.testing.assert_allclose(loadedFibulaLine.GetNthControlPointPosition(0), fibulaLinePoint, atol=1e-6)
+    loadedFibulaSurgicalGuide = parameterNode.GetNodeReference("fibulaSurgicalGuidePrototypeModel")
+    self.assertIsNotNone(loadedFibulaSurgicalGuide)
+    savedFibulaSurgicalGuide = slicer.modules.models.logic().AddModel(savedFibulaSurgicalGuidePolyData)
+    self.assertModelsAreGeometricallyEqual(loadedFibulaSurgicalGuide, savedFibulaSurgicalGuide)
+    slicer.mrmlScene.RemoveNode(savedFibulaSurgicalGuide)
+
+    # BRP is attached to the loaded plan objects as if the module was opened with the plan loaded
+    self.assertNotEqual(self.logicBRP.fibulaLineControlPointDefinedObserver, 0)
+    self.assertTrue(loadedFibulaLine.HasObserver(slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent))
+    self.assertNotEqual(self.logicBRP.mandibleBridgeCurveControlPointDefinedObserver, 0)
+    self.assertTrue(
+      self.logicBRP.getMandibleBridgeCurve().HasObserver(slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent)
+    )
+    # the GUI shows the loaded plan and keeps following the parameter node
+    self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 1.7)
+    parameterNode.SetParameter("sawBoxSlotWidth_mm", "1.9")
+    slicer.app.processEvents()
+    self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 1.9)
+
+    # a plan that can't be loaded raises an error and BRP stays attached to the plan objects
+    self.delayDisplay('Loading a missing plan file')
+    with self.assertRaises(RuntimeError):
+      self.widgetBRP.loadPlanFromFile(pathInPlanFolder("missingPlan.mrb"))
+    slicer.app.processEvents()
+    self.assertNotEqual(self.logicBRP.fibulaLineControlPointDefinedObserver, 0)
+    self.assertTrue(
+      self.logicBRP.getFibulaLine().HasObserver(slicer.vtkMRMLMarkupsNode.PointPositionDefinedEvent)
+    )
+    parameterNode = self.logicBRP.getParameterNode()
+    parameterNode.SetParameter("sawBoxSlotWidth_mm", "2.1")
+    slicer.app.processEvents()
+    self.assertAlmostEqual(self.widgetBRP.ui.sawBoxSlotWidthSpinBox.value, 2.1)
+
+    shutil.rmtree(planFolderPath)
+    self.delayDisplay('Saved plan loaded back')
+
   def createSphereModel(self, name, center, radius):
     """Closed sphere model with a display node, it stands in for a planning output"""
     sphereSource = vtk.vtkSphereSource()
@@ -8911,6 +9318,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     self.section_SetVisualizationOptionsAndFibulaNormalization()
     self.section_PlayVirtualSurgicalPlanAnimation()
     self.section_ExportPlanningOutputs()
+    self.section_SavePlanAndLoadItBack()
     self.section_VerifyPlanMatchesTestPlanBRP()
 
   def section_EnterBRP(self):
@@ -12207,6 +12615,56 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     shutil.rmtree(exportFolderPath)
 
     self.delayDisplay("ExportPlanningOutputs test successful")
+
+  def section_SavePlanAndLoadItBack(self):
+    """
+    The plan is saved and loaded back as with the "Save plan" and "Load plan" buttons, so the following
+    comparison with TestPlanBRP checks the loaded plan
+    """
+    self.delayDisplay("Starting the SavePlanAndLoadItBack test")
+
+    import shutil
+    planFolderPath = os.path.join(slicer.app.temporaryPath, "BoneReconstructionPlannerSavePlanTest")
+    if os.path.exists(planFolderPath):
+      shutil.rmtree(planFolderPath)
+    os.makedirs(planFolderPath)
+    planFilePath = os.path.join(planFolderPath, "FullWorkflowPlan_v01.mrb")
+
+    parameterNode = self.logicBRP.getParameterNode()
+    parameterValuesBeforeSaving = {
+      parameterName: parameterNode.GetParameter(parameterName)
+      for parameterName in parameterNode.GetParameterNames()
+    }
+    numberOfModelsBeforeSaving = len(slicer.util.getNodesByClass("vtkMRMLModelNode"))
+    numberOfMarkupsBeforeSaving = len(slicer.util.getNodesByClass("vtkMRMLMarkupsNode"))
+
+    try:
+      self.widgetBRP.savePlanToFile(planFilePath)
+      self.assertTrue(os.path.exists(planFilePath))
+      self.widgetBRP.loadPlanFromFile(planFilePath)
+      slicer.app.processEvents()
+    finally:
+      shutil.rmtree(planFolderPath)
+
+    self.assertFalse(self.widgetBRP._updatingGUIFromParameterNode)
+    parameterNode = self.logicBRP.getParameterNode()
+    # as {parameterName: (before saving, after loading)}, to list all the changed parameters on failure
+    parameterValuesChangedBySaveAndLoad = {
+      parameterName: (parameterValue, parameterNode.GetParameter(parameterName))
+      for parameterName, parameterValue in parameterValuesBeforeSaving.items()
+      if parameterNode.GetParameter(parameterName) != parameterValue
+    }
+    self.assertEqual(parameterValuesChangedBySaveAndLoad, {})
+    self.assertEqual(len(slicer.util.getNodesByClass("vtkMRMLModelNode")), numberOfModelsBeforeSaving)
+    self.assertEqual(len(slicer.util.getNodesByClass("vtkMRMLMarkupsNode")), numberOfMarkupsBeforeSaving)
+    # BRP is attached to the loaded plan objects
+    self.assertNotEqual(self.logicBRP.fibulaLineControlPointDefinedObserver, 0)
+    self.assertEqual(
+      len(self.logicBRP.mandiblePlaneObserversAndNodeIDList),
+      len(createListFromFolderName("Mandibular planes"))
+    )
+
+    self.delayDisplay("SavePlanAndLoadItBack test successful")
 
   def section_VerifyPlanMatchesTestPlanBRP(self):
     self.delayDisplay("Starting the VerifyPlanMatchesTestPlanBRP test")
