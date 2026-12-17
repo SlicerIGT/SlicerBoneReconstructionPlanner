@@ -8895,6 +8895,157 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
           missingAttributesList.append(f"{pythonModuleName}.{attributeName}")
     return missingAttributesList
 
+  def test_TelemetryReminderWeightedCounter(self):
+    """CDash test of the reminder to allow anonymous usage statistics for BRP: the weighted counter of BRP functions,
+    allowing the statistics on the Telemetry settings and the reminder message box (it is not shown).
+    The settings it changes are restored at the end, so it can also be run with the user's settings (e.g. "Reload and Test").
+    """
+    settings = qt.QSettings()
+    counterSettingName = "BoneReconstructionPlanner/" + brpTelemetryReminderLogic.FUNCTIONS_WEIGHTED_COUNTER_SETTING_NAME
+    changedSettingNamesList = [
+      counterSettingName,
+      "enabledExtensions",
+      "disabledExtensions",
+      "defaultExtensions",
+      "TelemetryDefaultPermission",
+      "TelemetrySendPolicy",
+      "TelemetryUserResponse",
+    ]
+    settingValuesBeforeTest = {
+      settingName: (settings.contains(settingName), settings.value(settingName))
+      for settingName in changedSettingNamesList
+    }
+    try:
+      self.section_IncreaseFunctionsWeightedCounter()
+      self.section_AllowAnonymousUsageStatisticsForBRP()
+      self.section_CreateTelemetryReminderMessageBox()
+    finally:
+      for settingName, (wasSaved, settingValue) in settingValuesBeforeTest.items():
+        if wasSaved:
+          settings.setValue(settingName, settingValue)
+        else:
+          settings.remove(settingName)
+
+  def section_IncreaseFunctionsWeightedCounter(self):
+    counterSettingName = brpTelemetryReminderLogic.FUNCTIONS_WEIGHTED_COUNTER_SETTING_NAME
+    eventsPeriod = brpTelemetryReminderLogic.EVENTS_PERIOD
+    self.assertEqual(eventsPeriod, 80)
+
+    # going past a multiple of the period
+    ws(counterSettingName, eventsPeriod - 3)
+    self.assertTrue(brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction("savePlanToFile"))
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), eventsPeriod + 4)
+    self.assertEqual(rs(counterSettingName), str(eventsPeriod + 4))
+    self.assertFalse(brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction("onGenerateFibulaPlanesTimerTimeout"))
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), eventsPeriod + 5)
+    # functions without weight don't change it
+    self.assertFalse(brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction("loadPlanFromFileClosingTheCurrentScene"))
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), eventsPeriod + 5)
+
+    # landing exactly on a multiple of the period
+    ws(counterSettingName, 2*eventsPeriod - 15)
+    self.assertTrue(
+      brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction("exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder")
+    )
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), 2*eventsPeriod)
+
+    # an invalid counter starts again from 0
+    ws(counterSettingName, "abc")
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), 0)
+    self.assertFalse(brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction("create3DModelOfTheReconstruction"))
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), 10)
+
+    # the telemetry decorator increases the counter (from 0, so the period is not reached and the reminder is not scheduled)
+    class logicWithDecoratedSavePlanToFile:
+      @saveExecutedMethodWithTelemetry
+      def savePlanToFile(self):
+        return "saved"
+    ws(counterSettingName, 0)
+    self.assertEqual(logicWithDecoratedSavePlanToFile().savePlanToFile(), "saved")
+    self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), 7)
+
+    # tests can't answer dialogs, so in testing mode the reminder is never scheduled
+    if slicer.app.testingEnabled():
+      ws(counterSettingName, eventsPeriod - 1)
+      brpTelemetryReminderLogic.updateFunctionsWeightedCounterAndRemindAboutTelemetryIfNeeded("savePlanToFile")
+      self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), eventsPeriod + 6)
+      self.assertFalse(brpTelemetryReminderLogic.isTelemetryReminderDialogScheduled)
+
+  def section_AllowAnonymousUsageStatisticsForBRP(self):
+    self.assertTrue(hasattr(slicer.modules, "telemetry"))
+    getListFromSettingsValue = brpTelemetryReminderLogic.getListFromSettingsValue
+    self.assertEqual(getListFromSettingsValue(None), [])
+    self.assertEqual(getListFromSettingsValue(""), [])
+    self.assertEqual(getListFromSettingsValue("Sandbox"), ["Sandbox"])
+    self.assertEqual(getListFromSettingsValue(("Sandbox", "MarkupsToModel")), ["Sandbox", "MarkupsToModel"])
+
+    settings = qt.QSettings()
+    settings.setValue("TelemetryUserResponse", "yes")
+    settings.setValue("enabledExtensions", ["SurfaceWrapSolidify"])
+    settings.setValue("disabledExtensions", ["BoneReconstructionPlanner", "Sandbox"])
+    settings.setValue("defaultExtensions", ["MarkupsToModel"])
+    settings.setValue("TelemetrySendPolicy", "never")
+    self.assertFalse(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+
+    brpTelemetryReminderLogic.allowAnonymousUsageStatisticsForBRP()
+    self.assertTrue(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    self.assertEqual(getListFromSettingsValue(settings.value("enabledExtensions")), ["SurfaceWrapSolidify", "BoneReconstructionPlanner"])
+    self.assertEqual(getListFromSettingsValue(settings.value("disabledExtensions")), ["Sandbox"])
+    self.assertEqual(getListFromSettingsValue(settings.value("defaultExtensions")), ["MarkupsToModel"])
+    self.assertEqual(settings.value("TelemetrySendPolicy"), "ask")
+
+    # logged but never sent counts as not allowed
+    settings.setValue("TelemetrySendPolicy", "never")
+    self.assertFalse(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    settings.setValue("TelemetrySendPolicy", "always")
+    self.assertTrue(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+
+    # with the default permission, read from the settings as a "true" or "false" string
+    settings.setValue("enabledExtensions", [])
+    settings.setValue("defaultExtensions", ["BoneReconstructionPlanner"])
+    settings.setValue("TelemetryDefaultPermission", "false")
+    self.assertFalse(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    settings.setValue("TelemetryDefaultPermission", "true")
+    self.assertTrue(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    brpTelemetryReminderLogic.allowAnonymousUsageStatisticsForBRP()
+    self.assertEqual(getListFromSettingsValue(settings.value("enabledExtensions")), ["BoneReconstructionPlanner"])
+    self.assertEqual(getListFromSettingsValue(settings.value("defaultExtensions")), [])
+    self.assertEqual(settings.value("TelemetrySendPolicy"), "always")
+
+    # "No data collection" counts as not allowed, also with BRP enabled (older Telemetry versions would still log it)
+    import Telemetry
+    def isUsageEventLogged(extensionName):
+      return str(Telemetry.TelemetryLogic.shouldLogUsageEvent(extensionName)).lower() == "true"
+    settings.setValue("TelemetryUserResponse", "no")
+    settings.setValue("TelemetryDefaultPermission", "false")
+    settings.setValue("enabledExtensions", ["SurfaceWrapSolidify", "BoneReconstructionPlanner"])
+    settings.setValue("disabledExtensions", ["Sandbox"])
+    settings.setValue("defaultExtensions", ["MarkupsToModel"])
+    self.assertFalse(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    # allowing makes it "Disable by default" with only BRP enabled, the other enabled extensions don't start logging
+    brpTelemetryReminderLogic.allowAnonymousUsageStatisticsForBRP()
+    self.assertTrue(brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP())
+    self.assertEqual(settings.value("TelemetryUserResponse"), "yes")
+    self.assertEqual(str(settings.value("TelemetryDefaultPermission")).lower(), "false")
+    self.assertEqual(getListFromSettingsValue(settings.value("enabledExtensions")), ["BoneReconstructionPlanner"])
+    self.assertEqual(getListFromSettingsValue(settings.value("disabledExtensions")), ["Sandbox", "SurfaceWrapSolidify"])
+    self.assertEqual(getListFromSettingsValue(settings.value("defaultExtensions")), ["MarkupsToModel"])
+    self.assertTrue(isUsageEventLogged("BoneReconstructionPlanner"))
+    for otherExtensionName in ["SurfaceWrapSolidify", "Sandbox", "MarkupsToModel"]:
+      self.assertFalse(isUsageEventLogged(otherExtensionName), otherExtensionName)
+
+  def section_CreateTelemetryReminderMessageBox(self):
+    messageBox, allowButton = brpTelemetryReminderLogic.createTelemetryReminderMessageBox()
+    try:
+      self.assertEqual(sorted(button.text for button in messageBox.buttons()), ["Allow", "Not now"])
+      self.assertEqual(allowButton.text, "Allow")
+      self.assertEqual(messageBox.defaultButton(), allowButton)
+      self.assertIn("anonymous usage statistics", messageBox.text)
+      # the user must know where to change it later
+      self.assertIn("Telemetry module", messageBox.text)
+    finally:
+      messageBox.deleteLater()
+
   def test_GetOuterLoopAtPlaneOriginOfIntersection(self):
     """CDash test that checks the intersection loop the saw boxes are placed from: the outer loop of the bone section at the resection plane origin.
     The intersection of the bone with the plane can have inner loops (a hollow bone model) and loops of other parts of the bone

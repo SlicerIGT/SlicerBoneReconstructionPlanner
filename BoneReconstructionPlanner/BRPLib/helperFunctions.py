@@ -757,16 +757,194 @@ def installVESPA():
     windowTitle="Restart Slicer"):
     slicer.util.restart()
 
+PREVIEW_RELEASE_OCTOBER_6TH_2024 = 33047
+
 def saveExecutedMethodWithTelemetry(method):
-    PREVIEW_RELEASE_OCTOBER_6TH_2024 = 33047
     def decorated_method(self, *args, **kwargs):
         result = method(self, *args, **kwargs)
         if int(slicer.app.revision) >= PREVIEW_RELEASE_OCTOBER_6TH_2024:
           slicer.app.logUsageEvent("BoneReconstructionPlanner", method.__name__)
         #print("Saved method name: " + method.__name__)
+        brpTelemetryReminderLogic.updateFunctionsWeightedCounterAndRemindAboutTelemetryIfNeeded(method.__name__)
         return result
 
     return decorated_method
+
+class brpTelemetryReminderLogic:
+  """
+  Reminds the users that have not allowed anonymous usage statistics for BoneReconstructionPlanner to allow them.
+  Each call of a weighted BRP function adds its weight to the brpFunctionsWeightedCounter setting,
+  and the reminder is shown each time the counter reaches a multiple of EVENTS_PERIOD.
+  """
+
+  EVENTS_PERIOD = 80
+  WEIGHT_OF_FUNCTION_NAME_DICT = {
+    "onGenerateFibulaPlanesTimerTimeout": 1,
+    "makeBooleanOperationsToFibulaSurgicalGuideBase": 10,
+    "makeBooleanOperationsToMandibleSurgicalGuideBase": 10,
+    "create3DModelOfTheReconstruction": 10,
+    "exportLatestSurgicalGuidesAndNeomandibleAsSTLFilesToFolder": 15,
+    "savePlanToFile": 7,
+  }
+  FUNCTIONS_WEIGHTED_COUNTER_SETTING_NAME = "brpFunctionsWeightedCounter"
+  EXTENSION_NAME = "BoneReconstructionPlanner"
+  # only one reminder waits to be shown at a time
+  isTelemetryReminderDialogScheduled = False
+
+  def getFunctionsWeightedCounter():
+    """
+    Return the counter saved on the settings as a stringified integer, 0 if it is missing or invalid
+    """
+    counterText = rs(brpTelemetryReminderLogic.FUNCTIONS_WEIGHTED_COUNTER_SETTING_NAME)
+    try:
+      return int(counterText)
+    except (TypeError, ValueError):
+      return 0
+
+  def increaseFunctionsWeightedCounterWithWeightOfFunction(functionName):
+    """
+    Add the weight of the function to the counter and return True if the counter reached or went past a multiple of EVENTS_PERIOD.
+    The weights make the counter jump, so checking 'counter % EVENTS_PERIOD == 0' would miss most multiples.
+    """
+    weight = brpTelemetryReminderLogic.WEIGHT_OF_FUNCTION_NAME_DICT.get(functionName, 0)
+    if weight == 0:
+      return False
+    previousCounter = brpTelemetryReminderLogic.getFunctionsWeightedCounter()
+    counter = previousCounter + weight
+    ws(brpTelemetryReminderLogic.FUNCTIONS_WEIGHTED_COUNTER_SETTING_NAME, counter)
+    eventsPeriod = brpTelemetryReminderLogic.EVENTS_PERIOD
+    return (counter // eventsPeriod) > (previousCounter // eventsPeriod)
+
+  def isTelemetryAvailable():
+    """
+    True if the Telemetry extension is installed and this Slicer can log usage events
+    """
+    return (
+      hasattr(slicer.modules, "telemetry")
+      and slicer.app.isUsageLoggingSupported
+      and int(slicer.app.revision) >= PREVIEW_RELEASE_OCTOBER_6TH_2024
+    )
+
+  def getListFromSettingsValue(settingsValue):
+    """
+    QSettings lists saved on the INI file come back as None when they are empty and as a string when they have one item
+    """
+    if settingsValue is None:
+      return []
+    if isinstance(settingsValue, str):
+      return [settingsValue] if settingsValue != "" else []
+    return list(settingsValue)
+
+  def isAnonymousUsageStatisticsAllowedForBRP():
+    """
+    True if the Telemetry extension logs the BRP usage events and it is not set to never send them
+    """
+    import Telemetry
+    # WORKAROUND
+    # shouldLogUsageEvent may return the "true" or "false" string read from the settings, and "false" is truthy
+    shouldLogUsageEventResult = Telemetry.TelemetryLogic.shouldLogUsageEvent(brpTelemetryReminderLogic.EXTENSION_NAME)
+    areUsageEventsLogged = str(shouldLogUsageEventResult).lower() == "true"
+    areUsageEventsSent = qt.QSettings().value("TelemetrySendPolicy", "ask") != "never"
+    # older Telemetry versions log the enabled extensions even with "No data collection"
+    isDataCollectionOn = qt.QSettings().value("TelemetryUserResponse") != "no"
+    return areUsageEventsLogged and areUsageEventsSent and isDataCollectionOn
+
+  def allowAnonymousUsageStatisticsForBRP():
+    """
+    Make the Telemetry extension log the BRP usage events and, if it was set to never send them, ask before sending them.
+    If Telemetry was set to "No data collection", it is set to "Disable by default" with only BRP enabled,
+    the other extensions that were enabled are disabled so that none of them starts logging.
+    Only the settings that change are written (Telemetry reads them with qt.QSettings).
+    """
+    settings = qt.QSettings()
+    extensionName = brpTelemetryReminderLogic.EXTENSION_NAME
+    enabledExtensionsList = brpTelemetryReminderLogic.getListFromSettingsValue(settings.value("enabledExtensions"))
+    if settings.value("TelemetryUserResponse") == "no":
+      otherEnabledExtensionsList = [name for name in enabledExtensionsList if name != extensionName]
+      if len(otherEnabledExtensionsList) > 0:
+        disabledExtensionsList = brpTelemetryReminderLogic.getListFromSettingsValue(settings.value("disabledExtensions"))
+        settings.setValue(
+          "disabledExtensions",
+          disabledExtensionsList + [name for name in otherEnabledExtensionsList if name not in disabledExtensionsList]
+        )
+        enabledExtensionsList = [name for name in enabledExtensionsList if name == extensionName]
+        settings.setValue("enabledExtensions", enabledExtensionsList)
+      settings.setValue("TelemetryDefaultPermission", False)
+      settings.setValue("TelemetryUserResponse", "yes")
+    if extensionName not in enabledExtensionsList:
+      enabledExtensionsList.append(extensionName)
+      settings.setValue("enabledExtensions", enabledExtensionsList)
+    # Telemetry's permission dialog keeps each extension in one list only
+    for settingName in ["disabledExtensions", "defaultExtensions"]:
+      extensionsList = brpTelemetryReminderLogic.getListFromSettingsValue(settings.value(settingName))
+      if extensionName in extensionsList:
+        settings.setValue(settingName, [name for name in extensionsList if name != extensionName])
+    if settings.value("TelemetrySendPolicy", "ask") == "never":
+      settings.setValue("TelemetrySendPolicy", "ask")
+
+  def createTelemetryReminderMessageBox():
+    """
+    Return the reminder message box and its Allow button, the caller shows it with exec()
+    """
+    messageBox = qt.QMessageBox(slicer.util.mainWindow())
+    messageBox.setWindowTitle("Help Bone Reconstruction Planner")
+    messageBox.setIcon(qt.QMessageBox.Question)
+    messageText = (
+      "Provide BoneReconstructionPlanner anonymous usage statistics? No PHI is collected.\n\n"
+      "You can change this later in the Telemetry module."
+    )
+    messageBox.setText(messageText)
+    allowButton = messageBox.addButton("Allow", qt.QMessageBox.AcceptRole)
+    messageBox.addButton("Not now", qt.QMessageBox.RejectRole)
+    messageBox.setDefaultButton(allowButton)
+    return messageBox, allowButton
+
+  def showTelemetryReminderDialogWhenUserIsNotInteracting():
+    """
+    Show the reminder when no mouse button is pressed (e.g. while dragging a mandible plane) and no other dialog is open,
+    otherwise try again a second later
+    """
+    try:
+      isMouseButtonPressed = int(qt.QApplication.mouseButtons()) != int(qt.Qt.NoButton)
+      if isMouseButtonPressed or (slicer.app.activeModalWidget() is not None):
+        qt.QTimer.singleShot(1000, brpTelemetryReminderLogic.showTelemetryReminderDialogWhenUserIsNotInteracting)
+        return
+      brpTelemetryReminderLogic.isTelemetryReminderDialogScheduled = False
+      # they may have been allowed on the Telemetry module meanwhile
+      if brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP():
+        return
+      messageBox, allowButton = brpTelemetryReminderLogic.createTelemetryReminderMessageBox()
+      messageBox.exec()
+      if messageBox.clickedButton() == allowButton:
+        brpTelemetryReminderLogic.allowAnonymousUsageStatisticsForBRP()
+      messageBox.deleteLater()
+    except Exception:
+      brpTelemetryReminderLogic.isTelemetryReminderDialogScheduled = False
+      logging.warning("Failed to show the reminder to allow anonymous usage statistics", exc_info=True)
+
+  def updateFunctionsWeightedCounterAndRemindAboutTelemetryIfNeeded(functionName):
+    """
+    Called after each BRP function decorated with saveExecutedMethodWithTelemetry.
+    The reminder is shown after the current operation (and the decorated functions it calls) finishes.
+    Errors are only logged, the reminder must never break the planning.
+    """
+    try:
+      eventsPeriodWasReached = brpTelemetryReminderLogic.increaseFunctionsWeightedCounterWithWeightOfFunction(functionName)
+      if not eventsPeriodWasReached:
+        return
+      if brpTelemetryReminderLogic.isTelemetryReminderDialogScheduled:
+        return
+      # tests can't answer dialogs, and without the main window there is nothing to show the reminder on
+      if slicer.app.testingEnabled() or (slicer.util.mainWindow() is None):
+        return
+      if not brpTelemetryReminderLogic.isTelemetryAvailable():
+        return
+      if brpTelemetryReminderLogic.isAnonymousUsageStatisticsAllowedForBRP():
+        return
+      brpTelemetryReminderLogic.isTelemetryReminderDialogScheduled = True
+      qt.QTimer.singleShot(0, brpTelemetryReminderLogic.showTelemetryReminderDialogWhenUserIsNotInteracting)
+    except Exception:
+      logging.warning("Failed to update the counter of the reminder to allow anonymous usage statistics", exc_info=True)
 
 # read setting
 def rs(parameter):
