@@ -307,6 +307,66 @@ MOOSE: clin_ct_peripheral_bones model of the SlicerMOOSE extension.</string>
            </item>
           </layout>
          </item>
+         <item>
+          <widget class="QGroupBox" name="AIModelsDeviceGroupBox">
+           <property name="title">
+            <string>Device</string>
+           </property>
+           <layout class="QFormLayout" name="formLayout_23">
+            <item row="0" column="0">
+             <widget class="QLabel" name="label_66">
+              <property name="text">
+               <string>DentalSegmentator</string>
+              </property>
+             </widget>
+            </item>
+            <item row="0" column="1">
+             <widget class="QComboBox" name="dentalSegmentatorDeviceComboBox">
+              <property name="toolTip">
+               <string>Hardware where DentalSegmentator (head AI model) runs.
+auto: the GPU if PyTorch sees one, otherwise the CPU.
+cuda: NVIDIA GPU. mps: Apple GPU.
+cpu: slower.</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="0">
+             <widget class="QLabel" name="label_67">
+              <property name="text">
+               <string>FennecSeg</string>
+              </property>
+             </widget>
+            </item>
+            <item row="1" column="1">
+             <widget class="QComboBox" name="fennecSegDeviceComboBox">
+              <property name="toolTip">
+               <string>Hardware where FennecSeg (legs AI model) runs.
+auto: the GPU if PyTorch sees one, otherwise the CPU.
+cuda: NVIDIA GPU. mps: Apple GPU.
+cpu: slower.</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="0">
+             <widget class="QLabel" name="label_68">
+              <property name="text">
+               <string>MOOSE</string>
+              </property>
+             </widget>
+            </item>
+            <item row="2" column="1">
+             <widget class="QComboBox" name="MOOSEDeviceComboBox">
+              <property name="toolTip">
+               <string>Hardware where MOOSE (legs AI model) runs.
+auto: the GPU if PyTorch sees one, otherwise the CPU.
+cuda: NVIDIA GPU.
+cpu: slower.</string>
+              </property>
+             </widget>
+            </item>
+           </layout>
+          </widget>
+         </item>
         </layout>
        </widget>
       </item>

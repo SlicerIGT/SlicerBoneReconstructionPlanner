@@ -1,3 +1,9 @@
+import glob
+import json
+import os
+import shutil
+import sys
+import qt
 import slicer
 
 from BRPLib.AISegmentationHelper import AISegmentationHelper
@@ -60,6 +66,7 @@ class MOOSEHelper(AISegmentationHelper):
     ):
         #self.installAIDependenciesIfNeeded()
         self.raiseErrorIfAIToolIsNotInstalled()
+        self.raiseErrorIfSelectedDeviceIsNotAvailable()
         self.runSegmentationAI()
         self.renameSegments(self.segmentNamesRenameDict)
         self.optimizeSegmentation()
@@ -158,21 +165,18 @@ class MOOSEHelper(AISegmentationHelper):
             raise RuntimeError("Please select an input volume and model.")
 
         from MOOSE import MOOSELogic
-        from subprocess import CalledProcessError
         mooseLogic = MOOSELogic()
-        # the console output of MOOSE reaches the progress dialog line by line
+        # the messages of MOOSELogic reach the progress dialog
         mooseLogic.status_callback = self.showMessageOfAITool
         moose_folder, subject_folder = mooseLogic.prepare_data(inputVolume)
         try:
-            segmentation_file, label_indices = mooseLogic.run_segmentation(moose_folder, subject_folder, AIModelName)
-        except CalledProcessError as error:
-            self.raiseErrorOfAIToolWithExitCode(error.returncode)
+            self.runMOOSEWhileProcessingEvents(mooseLogic, moose_folder)
+            segmentation_file, label_indices = self.readSegmentationFileAndLabelsOfMOOSE(subject_folder)
+            properties = {"name": f"{inputVolume.GetName()}_{AIModelName}_segmentation"}
+            segmentation_node = slicer.util.loadSegmentation(segmentation_file, properties=properties)
+        finally:
+            shutil.rmtree(moose_folder, ignore_errors=True)
 
-        if not segmentation_file:
-            raise RuntimeError("Could not infer segmentation from provided dataset. Check the FOV.")
-
-        properties = {"name": f"{inputVolume.GetName()}_{AIModelName}_segmentation"}
-        segmentation_node = slicer.util.loadSegmentation(segmentation_file, properties=properties)
         segmentation = segmentation_node.GetSegmentation()
         for segmentIndex in range(segmentation.GetNumberOfSegments()):
             segmentID = segmentation.GetNthSegmentID(segmentIndex)
@@ -181,14 +185,56 @@ class MOOSEHelper(AISegmentationHelper):
             newName = label_indices[segmentID_numeric]
             segment.SetName(newName)
 
-        import shutil
-        shutil.rmtree(moose_folder)
-
         if not self.isAnySegmentOfInterestInSegmentation(segmentation_node):
             slicer.mrmlScene.RemoveNode(segmentation_node)
             raise RuntimeError(f"{self.AI_TOOL_NAME} found no fibula in {inputVolume.GetName()}. Check the FOV.")
 
         self.useNewSegmentationOrCopyItsSegmentsToTheSelectedOne(segmentation_node)
+
+    def runMOOSEWhileProcessingEvents(self, mooseLogic, mooseFolder):
+        """
+        MOOSELogic.run_segmentation cannot be told the device and reads what moosez writes in a loop that freezes
+        Slicer, so moosez is started here in a QProcess, like the runner script of FennecSeg
+        """
+        argumentsOfMOOSE = ["--main_directory", mooseFolder, "--model_names", self.AI_MODEL_NAME]
+        if sys.platform.startswith("darwin"):
+            # like SlicerMOOSE: the PyTorch of Slicer on macOS has no Conv3D on the Apple GPU (MPS), so moosez must not pick it
+            argumentsOfPythonSlicer = [
+                "-c",
+                "import torch; torch.backends.mps.is_available = lambda: False; from moosez.moosez import main; main()"
+            ] + argumentsOfMOOSE
+        else:
+            argumentsOfPythonSlicer = [mooseLogic.moosez] + argumentsOfMOOSE
+        # the environment Slicer was started with, like slicer.util.launchConsoleProcess does
+        processEnvironment = slicer.app.startupEnvironment()
+        if self.device == "cpu":
+            # moosez has no device option, it runs on the GPU whenever PyTorch sees one
+            processEnvironment.insert("CUDA_VISIBLE_DEVICES", "")
+        mooseProcess = qt.QProcess()
+        mooseProcess.setProcessEnvironment(processEnvironment)
+        mooseProcess.setProcessChannelMode(qt.QProcess.MergedChannels)
+        mooseProcess.start(mooseLogic.python_slicer, argumentsOfPythonSlicer)
+        if not mooseProcess.waitForStarted():
+            raise RuntimeError(f"{self.AI_TOOL_NAME} could not be started: {mooseProcess.errorString()}")
+        # the console output of MOOSE reaches the progress dialog while it runs
+        self.waitForProcessOfAIToolToFinishWhileProcessingEvents(mooseProcess, showOutputOfProcess=True)
+        self.raiseErrorIfProcessOfAIToolFailed(mooseProcess)
+
+    def readSegmentationFileAndLabelsOfMOOSE(self, subjectFolder):
+        """
+        Like MOOSELogic.run_segmentation: moosez writes the segmentation and a JSON file with its labels to a moosez-* folder
+        """
+        segmentationFilePaths = glob.glob(os.path.join(subjectFolder, "moosez-*", "segmentations", "*.nii.gz"))
+        labelsFilePaths = glob.glob(os.path.join(subjectFolder, "moosez-*", "segmentations", "*.json"))
+        if not segmentationFilePaths or not labelsFilePaths:
+            raise RuntimeError(f"{self.AI_TOOL_NAME} wrote no segmentation. Check the FOV.")
+        with open(labelsFilePaths[0]) as labelsFile:
+            labelsOfMOOSE = json.load(labelsFile)
+        labelIndices = {
+            int(labelIndex): labelEntry["name"]
+            for labelIndex, labelEntry in labelsOfMOOSE.get("organ_indices", {}).items()
+        }
+        return segmentationFilePaths[0], labelIndices
 
     def isAnySegmentOfInterestInSegmentation(self, newSegmentationNode):
         """

@@ -31,6 +31,7 @@ class DentalSegmentatorHelper(AISegmentationHelper):
     ):
         #self.installAIDependenciesIfNeeded()
         self.raiseErrorIfAIToolIsNotInstalled()
+        self.raiseErrorIfSelectedDeviceIsNotAvailable()
         self.runSegmentationAI()
         self.optimizeSegmentation()
         self.showProgressMessage("Post-processing: creating the 3D models...")
@@ -122,12 +123,11 @@ class DentalSegmentatorHelper(AISegmentationHelper):
 
         destWeightFolder = Path(self.DENTAL_SEGMENTATOR_AI_MODEL_DIR)
 
-        import torch
         from SlicerNNUNetLib import Parameter, SegmentationLogic
         parameter = Parameter(
             folds="0", 
             modelPath=destWeightFolder.resolve(), 
-            device='cuda' if torch.cuda.is_available() else 'cpu'
+            device=self.getDeviceForNNUNet()
         )
         
         dentalSegmentatorLogic = SegmentationLogic()
@@ -167,6 +167,19 @@ class DentalSegmentatorHelper(AISegmentationHelper):
         else:
             self.setSegmentationNode(segmentation_node)
             segmentation_node.SetName("HeadSegmentation")
+
+    def getDeviceForNNUNet(self):
+        """
+        nnUNet has no "auto" device, the GPU is used if PyTorch sees one
+        """
+        if self.device != "auto":
+            return self.device
+        import torch
+        if torch.cuda.is_available():
+            return "cuda"
+        if self.isAppleGPUAvailable():
+            return "mps"
+        return "cpu"
 
     def isSegmentInSegmentation(self, segmentationNode, segmentName):
         segmentation = segmentationNode.GetSegmentation()

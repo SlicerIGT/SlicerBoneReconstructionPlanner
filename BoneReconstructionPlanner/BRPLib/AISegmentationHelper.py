@@ -17,6 +17,8 @@ class AISegmentationHelper:
         self.progressCallback = None
         # some AI tools write many messages (e.g. the spinner of MOOSE), only the last ones are logged if the AI tool fails
         self.lastMessagesOfAITool = collections.deque(maxlen=20)
+        # hardware where the AI tool runs: "auto" (the GPU if PyTorch sees one, otherwise the CPU), "cuda", "mps" or "cpu"
+        self.device = "auto"
 
     def isAIToolInstalled(self):
         raise NotImplementedError
@@ -24,6 +26,41 @@ class AISegmentationHelper:
     def raiseErrorIfAIToolIsNotInstalled(self):
         if not self.isAIToolInstalled():
             raise RuntimeError(f'{self.AI_TOOL_NAME} is not installed. Press "Install AI segmentation tools" and try again.')
+
+    def setDevice(self, device):
+        # a plan saved before the device could be selected has no device
+        self.device = device or "auto"
+
+    def isSelectedDeviceAvailable(self):
+        """
+        PyTorch is imported only if a GPU was selected, "auto" and "cpu" can always run
+        """
+        if self.device in ["auto", "cpu"]:
+            return True
+        import torch
+        if self.device == "cuda":
+            return torch.cuda.is_available()
+        if self.device == "mps":
+            return self.isAppleGPUAvailable()
+        return False
+
+    def isAppleGPUAvailable(self):
+        """
+        An Intel build of Slicer under Rosetta sees the Apple GPU (MPS) but crashes when it is used
+        """
+        import platform
+        import torch
+        return platform.machine() == "arm64" and torch.backends.mps.is_available()
+
+    def raiseErrorIfSelectedDeviceIsNotAvailable(self):
+        """
+        The user selected a GPU, running on the CPU instead could take many minutes without the user expecting it
+        """
+        if not self.isSelectedDeviceAvailable():
+            raise RuntimeError(
+                f'{self.AI_TOOL_NAME} is set to run on "{self.device}" but PyTorch sees no such GPU. '
+                f'Select "auto" or "cpu" as the device of {self.AI_TOOL_NAME} in the AI section and try again.'
+            )
 
     def setProgressCallback(self, progressCallback):
         self.progressCallback = progressCallback

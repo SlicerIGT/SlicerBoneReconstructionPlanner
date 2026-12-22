@@ -1,4 +1,5 @@
 import os
+import sys
 import unittest
 import logging
 import vtk, qt, ctk, slicer, math
@@ -432,6 +433,22 @@ LEGS_SEGMENTATION_AI_MODEL_EXTENSION_AND_MODULE_NAMES = {
   "MOOSE": ["SlicerMOOSE", "moose"],
 }
 
+# devices where each AI model can run (items of its device combobox), as the AI tool names them,
+# "auto" runs on the GPU if PyTorch sees one, otherwise on the CPU
+if sys.platform.startswith("darwin"):
+  # no CUDA on macOS, SlicerMOOSE turns MPS off because the PyTorch of Slicer has no Conv3D on MPS
+  AI_MODEL_DEVICES_DICT = {
+    "DentalSegmentator": ["auto", "mps", "cpu"],
+    "FennecSeg": ["auto", "mps", "cpu"],
+    "MOOSE": ["auto", "cpu"],
+  }
+else:
+  AI_MODEL_DEVICES_DICT = {
+    "DentalSegmentator": ["auto", "cuda", "cpu"],
+    "FennecSeg": ["auto", "cuda", "cpu"],
+    "MOOSE": ["auto", "cuda", "cpu"],
+  }
+
 TEXT_LABEL_OVERLAP_EPSILON = 0.3 # mm, overlap of text labels into the guide boxes so boolean operations are robust
 
 BIGGER_MITER_BOX_DISTANCE_TO_FIBULA_STEP = 0.5 # mm, the bigger miter boxes move away from the fibula in steps of this size till their bottom face does not touch it
@@ -769,6 +786,11 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.ui.legsSegmentationAIModelComboBox.setItemData(
           i, f"Not installed, install the {extensionName} extension", qt.Qt.ToolTipRole)
 
+    # device comboboxes of the AI models
+    self.ui.dentalSegmentatorDeviceComboBox.addItems(AI_MODEL_DEVICES_DICT["DentalSegmentator"])
+    self.ui.fennecSegDeviceComboBox.addItems(AI_MODEL_DEVICES_DICT["FennecSeg"])
+    self.ui.MOOSEDeviceComboBox.addItems(AI_MODEL_DEVICES_DICT["MOOSE"])
+
     # Connections
 
     # These connections ensure that we update parameter node when scene is closed
@@ -802,6 +824,9 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.headCTCorticalBoneThresholdSlider.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.legsCTCorticalBoneThresholdSlider.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.legsSegmentationAIModelComboBox.textActivated.connect(self.updateParameterNodeFromGUI)
+    self.ui.dentalSegmentatorDeviceComboBox.textActivated.connect(self.updateParameterNodeFromGUI)
+    self.ui.fennecSegDeviceComboBox.textActivated.connect(self.updateParameterNodeFromGUI)
+    self.ui.MOOSEDeviceComboBox.textActivated.connect(self.updateParameterNodeFromGUI)
 
     self.ui.initialSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.betweenSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
@@ -1687,6 +1712,9 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.headCTCorticalBoneThresholdSlider.value = float(self._parameterNode.GetParameter("headCTCorticalBoneThreshold"))
     self.ui.legsCTCorticalBoneThresholdSlider.value = float(self._parameterNode.GetParameter("legsCTCorticalBoneThreshold"))
     self.ui.legsSegmentationAIModelComboBox.currentText = self._parameterNode.GetParameter("legsSegmentationAIModel")
+    self.ui.dentalSegmentatorDeviceComboBox.currentText = self._parameterNode.GetParameter("dentalSegmentatorDevice")
+    self.ui.fennecSegDeviceComboBox.currentText = self._parameterNode.GetParameter("fennecSegDevice")
+    self.ui.MOOSEDeviceComboBox.currentText = self._parameterNode.GetParameter("MOOSEDevice")
 
     # Update node selectors
     self.ui.headCTSelector.setCurrentNode(self._parameterNode.GetNodeReference("headCT"))
@@ -2139,6 +2167,12 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self._parameterNode.SetParameter("legsCTCorticalBoneThreshold", str(self.ui.legsCTCorticalBoneThresholdSlider.value))
     self._parameterNode.SetParameter("legsSegmentationAIModel", self.ui.legsSegmentationAIModelComboBox.currentText)
     self.logic.overwriteParameter("legsSegmentationAIModel")
+    self._parameterNode.SetParameter("dentalSegmentatorDevice", self.ui.dentalSegmentatorDeviceComboBox.currentText)
+    self.logic.overwriteParameter("dentalSegmentatorDevice")
+    self._parameterNode.SetParameter("fennecSegDevice", self.ui.fennecSegDeviceComboBox.currentText)
+    self.logic.overwriteParameter("fennecSegDevice")
+    self._parameterNode.SetParameter("MOOSEDevice", self.ui.MOOSEDeviceComboBox.currentText)
+    self.logic.overwriteParameter("MOOSEDevice")
 
     self._parameterNode.SetParameter("initialSpace_mm", str(self.ui.initialSpinBox.value))
     self._parameterNode.SetParameter("additionalBetweenSpaceOfFibulaPlanes_mm", str(self.ui.betweenSpinBox.value))
@@ -4045,6 +4079,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     )
     dentalSegmentatorHelper.setVolumeNode(headVolume)
     dentalSegmentatorHelper.setSegmentationNode(mandibularSegmentation)
+    dentalSegmentatorHelper.setDevice(parameterNode.GetParameter("dentalSegmentatorDevice"))
     dentalSegmentatorHelper.setParameter(
       "headCTCorticalBoneThreshold", 
       int(float(parameterNode.GetParameter("headCTCorticalBoneThreshold")))
@@ -4066,8 +4101,10 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     # FennecSeg and MOOSE give the same bones, the post-processing script is the same
     if legsSegmentationAIModel == "FennecSeg":
       legsSegmentationHelper = FennecSegHelper()
+      legsSegmentationHelper.setDevice(parameterNode.GetParameter("fennecSegDevice"))
     else:
       legsSegmentationHelper = MOOSEHelper()
+      legsSegmentationHelper.setDevice(parameterNode.GetParameter("MOOSEDevice"))
     legsSegmentationHelper.setVolumeNode(legsVolume)
     legsSegmentationHelper.setSegmentationNode(fibulaSegmentation)
     legsSegmentationHelper.setParameter(
@@ -8887,7 +8924,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     }
     # What BRPLib/MOOSEHelper.py, BRPLib/FennecSegHelper.py and BRPLib/DentalSegmentatorHelper.py call
     attributeNamesOfPythonModuleDict = {
-      "MOOSE": ["DependencyManager", "MOOSELogic"],
+      "MOOSE": ["DependencyManager", "MOOSELogic.prepare_data"],
       "FennecSeg": ["FennecSegLogic"],
       "SlicerNNUNetLib": ["InstallLogic", "Parameter", "SegmentationLogic"],
       "DentalSegmentatorLib": ["PythonDependencyChecker"],
@@ -8926,6 +8963,90 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
         if attributeOwner is None:
           missingAttributesList.append(f"{pythonModuleName}.{attributeName}")
     return missingAttributesList
+
+  def test_AIModelsDeviceComboBoxes(self):
+    """CDash test of the device (hardware) selected for each AI model: the device comboboxes, the selected device
+    saved on the plan and as the default of new plans, and the error when the selected GPU is not available.
+    The settings it changes are restored at the end, so it can also be run with the user's settings (e.g. "Reload and Test").
+    """
+    self.section_EnterBRP()
+    self.section_GetWidget()
+    self.section_GetLogic()
+
+    parameterNode = self.logicBRP.getParameterNode()
+    deviceParameterNamesList = ["dentalSegmentatorDevice", "fennecSegDevice", "MOOSEDevice"]
+    settings = qt.QSettings()
+    settingValuesBeforeTest = {
+      parameterName: (
+        settings.contains(f"BoneReconstructionPlanner/{parameterName}"),
+        rs(parameterName),
+        parameterNode.GetParameter(parameterName)
+      )
+      for parameterName in deviceParameterNamesList
+    }
+    try:
+      self.section_SelectDeviceOfEachAIModel()
+    finally:
+      for parameterName, (wasSaved, settingValue, parameterValue) in settingValuesBeforeTest.items():
+        if wasSaved:
+          ws(parameterName, settingValue)
+        else:
+          settings.remove(f"BoneReconstructionPlanner/{parameterName}")
+        parameterNode.SetParameter(parameterName, parameterValue)
+    self.section_RaiseErrorIfSelectedGPUIsNotAvailable()
+    self.delayDisplay("AIModelsDeviceComboBoxes test successful")
+
+  def section_SelectDeviceOfEachAIModel(self):
+    parameterNode = self.logicBRP.getParameterNode()
+    deviceComboBoxAndAIModelNameOfParameterDict = {
+      "dentalSegmentatorDevice": (self.widgetBRP.ui.dentalSegmentatorDeviceComboBox, "DentalSegmentator"),
+      "fennecSegDevice": (self.widgetBRP.ui.fennecSegDeviceComboBox, "FennecSeg"),
+      "MOOSEDevice": (self.widgetBRP.ui.MOOSEDeviceComboBox, "MOOSE"),
+    }
+    for parameterName, (deviceComboBox, AIModelName) in deviceComboBoxAndAIModelNameOfParameterDict.items():
+      devicesOfComboBoxList = [deviceComboBox.itemText(i) for i in range(deviceComboBox.count)]
+      self.assertEqual(devicesOfComboBoxList, AI_MODEL_DEVICES_DICT[AIModelName])
+      self.assertIn("cpu", devicesOfComboBoxList)
+
+      # as the user picks the device: the combobox changes and then it emits textActivated
+      deviceComboBox.currentText = "cpu"
+      deviceComboBox.textActivated("cpu")
+      self.assertEqual(parameterNode.GetParameter(parameterName), "cpu")
+      self.assertEqual(rs(parameterName), "cpu")
+
+      # a device set on the parameter node (e.g. by loading a plan) is shown
+      parameterNode.SetParameter(parameterName, "auto")
+      slicer.app.processEvents()
+      self.assertEqual(deviceComboBox.currentText, "auto")
+
+  def section_RaiseErrorIfSelectedGPUIsNotAvailable(self):
+    try:
+      import torch
+    except Exception as e:
+      # e.g. on CDash, where the AI segmentation tools are not installed
+      logging.info(f"PyTorch could not be imported ({e}), the check of a selected GPU that is not available is skipped")
+      return
+    # as on a computer without a GPU usable by PyTorch
+    isCUDAAvailableFunction = torch.cuda.is_available
+    torch.cuda.is_available = lambda: False
+    try:
+      for aiSegmentationHelper in [DentalSegmentatorHelper(), FennecSegHelper(), MOOSEHelper()]:
+        aiSegmentationHelper.setDevice("cuda")
+        with self.assertRaisesRegex(RuntimeError, f'{aiSegmentationHelper.AI_TOOL_NAME} is set to run on "cuda" but PyTorch sees no such GPU'):
+          aiSegmentationHelper.raiseErrorIfSelectedDeviceIsNotAvailable()
+        # a plan saved before the device could be selected has no device, it runs as "auto"
+        for device in ["auto", "cpu", ""]:
+          aiSegmentationHelper.setDevice(device)
+          aiSegmentationHelper.raiseErrorIfSelectedDeviceIsNotAvailable()
+        self.assertEqual(aiSegmentationHelper.device, "auto")
+    finally:
+      torch.cuda.is_available = isCUDAAvailableFunction
+    # nnUNet has no "auto" device
+    dentalSegmentatorHelper = DentalSegmentatorHelper()
+    dentalSegmentatorHelper.setDevice("cpu")
+    self.assertEqual(dentalSegmentatorHelper.getDeviceForNNUNet(), "cpu")
+    dentalSegmentatorHelper.setDevice("auto")
+    self.assertIn(dentalSegmentatorHelper.getDeviceForNNUNet(), ["cuda", "mps", "cpu"])
 
   def test_TelemetryReminderWeightedCounter(self):
     """CDash test of the reminder to allow anonymous usage statistics for BRP: the weighted counter of BRP functions,
@@ -9690,6 +9811,9 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       "mandibleGuidebaseMargin_mm",
       "booleanOperationsBackend",
       "mandibleGuideBasesDomain",
+      "dentalSegmentatorDevice",
+      "fennecSegDevice",
+      "MOOSEDevice",
     ]
     parameterValuesChangedOnOlderPlan = {
       "sawBoxSlotWidth_mm": "1.7",

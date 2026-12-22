@@ -17,8 +17,6 @@ class FennecSegHelper(MOOSEHelper):
         super().__init__()
         self.AI_TOOL_NAME = "FennecSeg"
         self.AI_MODEL_NAME = "limbs28"
-        # "auto", "cuda", "mps" or "cpu"
-        self.device = "auto"
         # FennecSeg names the segments with spaces instead of underscores, e.g. "fibula left"
         self.segmentNamesRenameDict = {
             boneName.replace("_", " "): newBoneName for boneName, newBoneName in bone_names.items()
@@ -83,6 +81,7 @@ class FennecSegHelper(MOOSEHelper):
                 "--out-dir", str(outputDirectoryPath),
                 # the model weights are downloaded on the first run
                 "--models", self.AI_MODEL_NAME,
+                # "auto", "cuda", "mps" or "cpu", the runner of FennecSeg picks the GPU for "auto"
                 "--device", self.device
             ]
         )
