@@ -4031,7 +4031,8 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       parameterNode = self.getParameterNode()
       parameterNode.SetParameter("AISegmentationsInstalled", "True")
       self.overwriteParameter("AISegmentationsInstalled")
-  
+
+  @saveExecutedMethodWithTelemetry
   def runHeadSegmentation(self):
     parameterNode = self.getParameterNode()
     headVolume = parameterNode.GetNodeReference("headCT")
@@ -4054,7 +4055,8 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     mandibularSegmentation = dentalSegmentatorHelper.getSegmentationNode()
     print("mandibularSegmentationName " + mandibularSegmentation.GetName())
     parameterNode.SetNodeReferenceID("mandibularSegmentation", mandibularSegmentation.GetID())
-  
+
+  @saveExecutedMethodWithTelemetry
   def runLegsSegmentation(self):
     parameterNode = self.getParameterNode()
     legsVolume = parameterNode.GetNodeReference("legsCT")
