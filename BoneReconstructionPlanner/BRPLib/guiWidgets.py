@@ -1,4 +1,49 @@
 from __main__ import ctk, qt
+import re
+import slicer
+
+# longer messages of the AI tools are cut so the progress dialog does not grow wider than the screen
+MAXIMUM_LENGTH_OF_AI_SEGMENTATION_MESSAGE = 90
+
+class AISegmentationProgressDialog:
+    """
+    Progress dialog shown while an AI segmentation runs. DentalSegmentator, MOOSE and FennecSeg all use it,
+    so the user sees the same dialog whatever the AI tool: a busy bar, the latest message of the AI tool
+    or of the post-processing, and no cancel button (none of the AI tools can be stopped once started)
+    """
+    def __init__(self, aiToolName):
+        self.progressDialog = slicer.util.createProgressDialog(
+            windowTitle = f"Running AI segmentation with {aiToolName}",
+            labelText = f"Starting {aiToolName}...",
+            value = 0,
+            # busy bar, the AI tools do not report how much work is left
+            maximum = 0
+        )
+        self.progressDialog.setCancelButton(None)
+        # the rest of the application waits till the segmentation is finished
+        self.progressDialog.setWindowModality(qt.Qt.ApplicationModal)
+        self.progressDialog.setMinimumWidth(600)
+        self.progressDialog.show()
+        slicer.app.processEvents()
+
+    def showMessage(self, message):
+        """
+        Show the last line of the message, the AI tools send their console output in chunks of several lines
+        """
+        messageWithoutTerminalColors = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", str(message))
+        linesOfMessage = [
+            line.strip() for line in re.split(r"[\r\n]+", messageWithoutTerminalColors) if line.strip() != ""
+        ]
+        if len(linesOfMessage) == 0:
+            return
+        lastLineOfMessage = linesOfMessage[-1]
+        if len(lastLineOfMessage) > MAXIMUM_LENGTH_OF_AI_SEGMENTATION_MESSAGE:
+            lastLineOfMessage = lastLineOfMessage[:MAXIMUM_LENGTH_OF_AI_SEGMENTATION_MESSAGE - 3] + "..."
+        self.progressDialog.labelText = lastLineOfMessage
+        slicer.app.processEvents()
+
+    def close(self):
+        self.progressDialog.close()
 
 class checkablePushButtonWithIcon(ctk.ctkCheckablePushButton):
     def __init__(self, text="", icon=qt.QIcon(), parent=None):

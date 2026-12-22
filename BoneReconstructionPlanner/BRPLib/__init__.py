@@ -3,5 +3,7 @@
 
 from .helperFunctions import *
 from .guiWidgets import *
+from .AISegmentationHelper import *
 from .MOOSEHelper import *
+from .FennecSegHelper import *
 from .DentalSegmentatorHelper import *

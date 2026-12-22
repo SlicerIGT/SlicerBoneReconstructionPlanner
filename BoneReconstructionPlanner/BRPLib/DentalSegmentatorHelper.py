@@ -1,11 +1,15 @@
+import importlib.util
 import slicer
 import qt
-from typing import Optional
 from pathlib import Path
 
-class DentalSegmentatorHelper:
+from BRPLib.AISegmentationHelper import AISegmentationHelper
+
+class DentalSegmentatorHelper(AISegmentationHelper):
     def __init__(self, dentalSegmentatorAIModelDir = ""):
+        super().__init__()
         # default values for the parameters, can be changed through code
+        self.AI_TOOL_NAME = "DentalSegmentator"
         self.DENTAL_SEGMENTATOR_AI_MODEL_DIR = dentalSegmentatorAIModelDir or qt.QStandardPaths.writableLocation(qt.QStandardPaths.AppDataLocation) + "/DentalSegmentatorAIModel/"
         self.headCTCorticalBoneThreshold = 200
         self.islandMinimumSize = 1000 # in mm3, used in the wrapBigIslands function to determine which islands should be wrapped
@@ -26,8 +30,10 @@ class DentalSegmentatorHelper:
         self
     ):
         #self.installAIDependenciesIfNeeded()
+        self.raiseErrorIfAIToolIsNotInstalled()
         self.runSegmentationAI()
         self.optimizeSegmentation()
+        self.showProgressMessage("Post-processing: creating the 3D models...")
         self.setVisibleSegments(
             [
                 self.CORTICAL_MANDIBLE_SEGMENT_NAME,
@@ -39,10 +45,12 @@ class DentalSegmentatorHelper:
         self.installAIDependenciesIfNeeded(forceReinstall=True)
         print("If forced reinstall does not work please try reinstalling from pip yourself")
 
-    def showProgressFunction(self, message: Optional[str] = None) -> None:
-        """Display progress message to user."""
-        print(message) # or use onProgressInfo from DentalSegmentator
-        return
+    def isAIToolInstalled(self):
+        pyTorchIsInstalled = importlib.util.find_spec("torch") is not None
+        nnUNetIsInstalled = importlib.util.find_spec("nnunetv2") is not None
+        # the same check as PythonDependencyChecker.areWeightsMissing of DentalSegmentator
+        weightsAreDownloaded = next(Path(self.DENTAL_SEGMENTATOR_AI_MODEL_DIR).rglob("dataset.json"), None) is not None
+        return pyTorchIsInstalled and nnUNetIsInstalled and weightsAreDownloaded
 
     def installAIDependenciesIfNeeded(self, forceReinstall=False):
         from DentalSegmentatorLib import PythonDependencyChecker
@@ -51,7 +59,7 @@ class DentalSegmentatorHelper:
         NNUnetlogic = InstallLogic()
         if forceReinstall:
             NNUnetlogic._uninstallNNUnetIfNeeded()
-        NNUnetlogic.progressInfo.connect(self.showProgressFunction)
+        NNUnetlogic.progressInfo.connect(self.showProgressMessage)
         NNUnetlogic.setupPythonRequirements()
 
         modelDir = qt.QDir(self.DENTAL_SEGMENTATOR_AI_MODEL_DIR)
@@ -60,7 +68,7 @@ class DentalSegmentatorHelper:
         modelDir.mkpath(".")
         destWeightFolder = Path(modelDir.absolutePath())
         deps = PythonDependencyChecker(destWeightFolder=destWeightFolder)
-        deps.downloadWeightsIfNeeded(self.showProgressFunction)
+        deps.downloadWeightsIfNeeded(self.showProgressMessage)
 
     # setters
     def setVolumeNode(self, volumeNode):
@@ -109,15 +117,12 @@ class DentalSegmentatorHelper:
 
     def runSegmentationAI(self):
         inputVolume = self.getVolumeNode()
+        if not inputVolume:
+            raise RuntimeError("Please select an input volume.")
 
         destWeightFolder = Path(self.DENTAL_SEGMENTATOR_AI_MODEL_DIR)
-        
-        try:
-            import torch
-        except ImportError:
-            print("torch module is not available. Please install it to use the AI segmentation features.")
-            return
-        
+
+        import torch
         from SlicerNNUNetLib import Parameter, SegmentationLogic
         parameter = Parameter(
             folds="0", 
@@ -128,11 +133,27 @@ class DentalSegmentatorHelper:
         dentalSegmentatorLogic = SegmentationLogic()
         #dentalSegmentatorLogic.inferenceFinished.connect(loadSegmentationAfterInference)
         dentalSegmentatorLogic.setParameter(parameter)
+        # the console output of nnUNet reaches the progress dialog like the one of MOOSE and FennecSeg
+        dentalSegmentatorLogic.progressInfo.connect(self.showMessageOfAITool)
+        errorMessagesOfNNUNet = []
+        dentalSegmentatorLogic.errorOccurred.connect(errorMessagesOfNNUNet.append)
         dentalSegmentatorLogic.startSegmentation(inputVolume)
-        dentalSegmentatorLogic.waitForSegmentationFinished()
+        # unlike waitForSegmentationFinished, the progress dialog is updated while nnUNet runs,
+        # what nnUNet writes is sent to the progress dialog while the events are processed
+        nnUNetProcess = dentalSegmentatorLogic.inferenceProcess.process
+        self.waitForProcessOfAIToolToFinishWhileProcessingEvents(nnUNetProcess)
 
-        segmentation_node = slicer.util.loadSegmentation(dentalSegmentatorLogic._outFile)
-        dentalSegmentatorLogic._renameSegments(segmentation_node)
+        if len(errorMessagesOfNNUNet) > 0:
+            raise RuntimeError(
+                f"{self.AI_TOOL_NAME} stopped with an error: " + " ".join(str(errorMessage) for errorMessage in errorMessagesOfNNUNet)
+            )
+        self.raiseErrorIfProcessOfAIToolFailed(nnUNetProcess)
+
+        # raises a RuntimeError if nnUNet wrote no segmentation
+        segmentation_node = dentalSegmentatorLogic.loadSegmentation()
+        if not self.isSegmentInSegmentation(segmentation_node, self.CORTICAL_MANDIBLE_SEGMENT_NAME):
+            slicer.mrmlScene.RemoveNode(segmentation_node)
+            raise RuntimeError(f"{self.AI_TOOL_NAME} found no mandible in {inputVolume.GetName()}. Check the FOV.")
         segmentation = segmentation_node.GetSegmentation()
         if self.getSegmentationNode():
             # copy content of the new segmentation to the existing one
@@ -146,6 +167,13 @@ class DentalSegmentatorHelper:
         else:
             self.setSegmentationNode(segmentation_node)
             segmentation_node.SetName("HeadSegmentation")
+
+    def isSegmentInSegmentation(self, segmentationNode, segmentName):
+        segmentation = segmentationNode.GetSegmentation()
+        for segmentIndex in range(segmentation.GetNumberOfSegments()):
+            if segmentation.GetNthSegment(segmentIndex).GetName() == segmentName:
+                return True
+        return False
 
     def loadSegmentation(self) -> "slicer.vtkMRMLSegmentationNode":
         try:
@@ -165,6 +193,7 @@ class DentalSegmentatorHelper:
     def optimizeSegmentation(
         self
     ):
+        self.showProgressMessage("Post-processing: adding the teeth and the mandibular canal to the bones...")
         self.addSegments(
             targetSegmentName = self.CORTICAL_MANDIBLE_SEGMENT_NAME, 
             segmentNamesToAddList = [
@@ -182,8 +211,10 @@ class DentalSegmentatorHelper:
             self.CORTICAL_MANDIBLE_SEGMENT_NAME,
             self.UPPER_SKULL_SEGMENT_NAME
         ]
+        self.showProgressMessage("Post-processing: growing the segments up to the cortical bone value...")
         self.fillHolesAndGrowSegments(targetSegmentsNamesList)
         #return
+        self.showProgressMessage("Post-processing: filling holes of the segments...")
         self.wrapBigIslands(targetSegmentsNamesList)
 
     def addSegments(

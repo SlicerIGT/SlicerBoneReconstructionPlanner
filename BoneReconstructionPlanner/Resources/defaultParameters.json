@@ -1,5 +1,5 @@
 {
-    "AISegmentations": false,
+    "AISegmentations": true,
     "AISegmentationsInstalled": false,
     "checkSecurityMarginOnMiterBoxCreation": true,
     "customTitaniumPlateDesing": false,
@@ -72,6 +72,7 @@
     "fibulaSegment": "",
     "fibulaSegmentsMeasurementMode": "center2center",
     "kindOfMandibleResection": "Segmental Mandibulectomy",
+    "legsSegmentationAIModel": "FennecSeg",
     "lightingInterpolationMethod": "Gouraud",
     "lightingMode": "Lamp",
     "booleanOperationsBackend": "kigumi",

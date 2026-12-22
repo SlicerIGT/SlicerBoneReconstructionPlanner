@@ -1,5 +1,7 @@
 import slicer
 
+from BRPLib.AISegmentationHelper import AISegmentationHelper
+
 bone_names = {
     "carpal_left": "Left Carpal",
     "carpal_right": "Right Carpal",
@@ -34,9 +36,11 @@ bone_names = {
     "ulna_right": "Right Ulna",
 }
 
-class MOOSEHelper:
+class MOOSEHelper(AISegmentationHelper):
     def __init__(self):
+        super().__init__()
         # default values for the parameters, can be changed through code
+        self.AI_TOOL_NAME = "MOOSE"
         self.AI_MODEL_NAME = "clin_ct_peripheral_bones"
         self.legsCTCorticalBoneThreshold = 200
         self.growShrinkIterations = 5
@@ -46,6 +50,8 @@ class MOOSEHelper:
             self.LEFT_FIBULA_SEGMENT_NAME,
             self.RIGHT_FIBULA_SEGMENT_NAME
         ]
+        # segment names given by the AI model -> segment names used by BRP
+        self.segmentNamesRenameDict = bone_names
         # install dependencies if needed
         # self.installAIDependenciesIfNeeded(forceReinstall=False)
 
@@ -53,10 +59,16 @@ class MOOSEHelper:
         self
     ):
         #self.installAIDependenciesIfNeeded()
+        self.raiseErrorIfAIToolIsNotInstalled()
         self.runSegmentationAI()
-        self.renameSegments(bone_names)
+        self.renameSegments(self.segmentNamesRenameDict)
         self.optimizeSegmentation()
+        self.showProgressMessage("Post-processing: creating the 3D models...")
         self.setVisibleSegments(self.segmentsNamesOfInterest)
+
+    def isAIToolInstalled(self):
+        from MOOSE import DependencyManager
+        return DependencyManager().get_dependencies_install_status()
 
     def installAIDependenciesIfNeeded(self, forceReinstall=False):
         from MOOSE import DependencyManager
@@ -146,9 +158,15 @@ class MOOSEHelper:
             raise RuntimeError("Please select an input volume and model.")
 
         from MOOSE import MOOSELogic
+        from subprocess import CalledProcessError
         mooseLogic = MOOSELogic()
+        # the console output of MOOSE reaches the progress dialog line by line
+        mooseLogic.status_callback = self.showMessageOfAITool
         moose_folder, subject_folder = mooseLogic.prepare_data(inputVolume)
-        segmentation_file, label_indices = mooseLogic.run_segmentation(moose_folder, subject_folder, AIModelName)
+        try:
+            segmentation_file, label_indices = mooseLogic.run_segmentation(moose_folder, subject_folder, AIModelName)
+        except CalledProcessError as error:
+            self.raiseErrorOfAIToolWithExitCode(error.returncode)
 
         if not segmentation_file:
             raise RuntimeError("Could not infer segmentation from provided dataset. Check the FOV.")
@@ -166,18 +184,45 @@ class MOOSEHelper:
         import shutil
         shutil.rmtree(moose_folder)
 
+        if not self.isAnySegmentOfInterestInSegmentation(segmentation_node):
+            slicer.mrmlScene.RemoveNode(segmentation_node)
+            raise RuntimeError(f"{self.AI_TOOL_NAME} found no fibula in {inputVolume.GetName()}. Check the FOV.")
+
+        self.useNewSegmentationOrCopyItsSegmentsToTheSelectedOne(segmentation_node)
+
+    def isAnySegmentOfInterestInSegmentation(self, newSegmentationNode):
+        """
+        Check that the AI found any of the segments of interest, the segments still have the names given by the AI model
+        """
+        segmentNamesOfInterestOfTheAIModel = [
+            segmentNameOfTheAIModel
+            for segmentNameOfTheAIModel, segmentName in self.segmentNamesRenameDict.items()
+            if segmentName in self.segmentsNamesOfInterest
+        ]
+        newSegmentation = newSegmentationNode.GetSegmentation()
+        for segmentIndex in range(newSegmentation.GetNumberOfSegments()):
+            if newSegmentation.GetNthSegment(segmentIndex).GetName() in segmentNamesOfInterestOfTheAIModel:
+                return True
+        return False
+
+    def useNewSegmentationOrCopyItsSegmentsToTheSelectedOne(self, newSegmentationNode):
+        """
+        Replace the segments of the selected segmentation node with the ones of the new segmentation node
+        (which is removed), or use the new segmentation node if there is no selected one
+        """
         if self.getSegmentationNode():
             # copy content of the new segmentation to the existing one
+            newSegmentation = newSegmentationNode.GetSegmentation()
             existingSegmentation = self.getSegmentationNode().GetSegmentation()
             existingSegmentation.RemoveAllSegments()
-            for segmentIndex in range(segmentation.GetNumberOfSegments()):
-                segmentID = segmentation.GetNthSegmentID(segmentIndex)
-                segment = segmentation.GetSegment(segmentID)
+            for segmentIndex in range(newSegmentation.GetNumberOfSegments()):
+                segmentID = newSegmentation.GetNthSegmentID(segmentIndex)
+                segment = newSegmentation.GetSegment(segmentID)
                 existingSegmentation.AddSegment(segment)
-            slicer.mrmlScene.RemoveNode(segmentation_node)
+            slicer.mrmlScene.RemoveNode(newSegmentationNode)
         else:
-            self.setSegmentationNode(segmentation_node)
-            segmentation_node.SetName("LegsSegmentation")
+            self.setSegmentationNode(newSegmentationNode)
+            newSegmentationNode.SetName("LegsSegmentation")
 
     def stopSegmentationAI():
         print("Not possible to stop the AI segmentation once started because it runs on SlicerPython")
@@ -185,7 +230,9 @@ class MOOSEHelper:
     def optimizeSegmentation(
         self
     ):
+        self.showProgressMessage("Post-processing: growing the segments up to the cortical bone value...")
         self.improveSegmentsQualityWithMorphologicalOperations()
+        self.showProgressMessage("Post-processing: filling holes of the segments...")
         self.fillHolesOfSegments()
     
     # replace the arguments with the ones set in the class attributes, and use the class attributes instead of the arguments

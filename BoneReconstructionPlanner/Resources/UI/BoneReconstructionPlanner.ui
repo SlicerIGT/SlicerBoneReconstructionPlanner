@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>508</width>
-    <height>3989</height>
+    <height>4038</height>
    </rect>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
@@ -184,7 +184,7 @@
          <string>Install AI dependencies</string>
         </property>
         <property name="text">
-         <string>Install AI segmentations</string>
+         <string>Install AI segmentation tools</string>
         </property>
        </widget>
       </item>
@@ -210,7 +210,7 @@
          <item>
           <widget class="QPushButton" name="runLegsSegmentationButton">
            <property name="toolTip">
-            <string>Run MOOSE segmentation AI and post-processing script</string>
+            <string>Run the selected legs AI model and post-processing script</string>
            </property>
            <property name="text">
             <string>Run legs segmentation</string>
@@ -276,6 +276,36 @@ legs segmentation</string>
             </item>
            </layout>
           </widget>
+         </item>
+         <item>
+          <layout class="QFormLayout" name="formLayout_22">
+           <item row="0" column="0">
+            <widget class="QLabel" name="label_65">
+             <property name="text">
+              <string>Legs AI model</string>
+             </property>
+            </widget>
+           </item>
+           <item row="0" column="1">
+            <widget class="QComboBox" name="legsSegmentationAIModelComboBox">
+             <property name="toolTip">
+              <string>AI model of the legs segmentation, it segments the fibulas.
+FennecSeg: limbs28 model of the FennecSeg extension. Fast, its weights (about 72 MB) are downloaded on the first run.
+MOOSE: clin_ct_peripheral_bones model of the SlicerMOOSE extension.</string>
+             </property>
+             <item>
+              <property name="text">
+               <string>FennecSeg</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>MOOSE</string>
+              </property>
+             </item>
+            </widget>
+           </item>
+          </layout>
          </item>
         </layout>
        </widget>

@@ -6,7 +6,9 @@ set(MODULE_PYTHON_SCRIPTS
   ${MODULE_NAME}.py
   BRPLib/guiWidgets.py
   BRPLib/helperFunctions.py
+  BRPLib/AISegmentationHelper.py
   BRPLib/MOOSEHelper.py
+  BRPLib/FennecSegHelper.py
   BRPLib/DentalSegmentatorHelper.py
   BRPLib/VSPAnimation.py
   )
@@ -56,7 +58,7 @@ if(BUILD_TESTING)
   # Modules of the extensions we depend on are not loaded by default during testing,
   # but the test scene needs them (e.g. MarkupsToModel nodes)
   set(_dependency_module_paths)
-  foreach(_dependency SurfaceWrapSolidify MarkupsToModel Sandbox Telemetry SlicerMOOSE NNUNet DentalSegmentator)
+  foreach(_dependency SurfaceWrapSolidify MarkupsToModel Sandbox Telemetry SlicerMOOSE FennecSeg NNUNet DentalSegmentator)
     foreach(_modules_dir ${Slicer_QTLOADABLEMODULES_LIB_DIR} ${Slicer_QTSCRIPTEDMODULES_LIB_DIR})
       if(EXISTS ${${_dependency}_DIR}/${_modules_dir})
         list(APPEND _dependency_module_paths ${${_dependency}_DIR}/${_modules_dir})

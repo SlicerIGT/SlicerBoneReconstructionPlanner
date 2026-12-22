@@ -94,6 +94,7 @@ https://www.sciencedirect.com/science/article/pii/S2666964123000103
   - [Installing BoneReconstructionPlanner](#installing-bonereconstructionplanner)
   - [Saving the scene](#saving-the-scene)
   - [Segmentation (Preparation for Virtual Surgical Planning)](#segmentation-preparation-for-virtual-surgical-planning)
+  - [AI Segmentation (Experimental)](#ai-segmentation-experimental)
   - [Virtual Surgical Planning](#virtual-surgical-planning)
   - [Personalized Fibula Guide Generation](#personalized-fibula-guide-generation)
   - [Create the Fibula Guide Base](#create-the-fibula-guide-base)
@@ -242,6 +243,28 @@ Example of a fibula segmentation:
 8. The bone segment (fibula in this case) can be anywhere in the segment list of the segmentation, you will select it in the segment selector of BoneReconstructionPlanner.
 
 You'll have to do the same for the mandible in another segmentation node.
+
+## AI Segmentation (Experimental)
+
+> [!WARNING]
+> AI segmentation is an experimental feature: it is still under development and its results have not been validated. The AI models were not trained specifically for mandible reconstruction planning, so their segmentations can miss thin bone, leave holes or include neighbouring bones. Always check the result slice by slice and correct it with the [Segment Editor](https://slicer.readthedocs.io/en/latest/user_guide/modules/segmenteditor.html#segment-editor) before you start the plan. If you are not sure about the result, do the [manual segmentation](#segmentation-preparation-for-virtual-surgical-planning) instead.
+
+Instead of segmenting the bones by hand, BoneReconstructionPlanner can segment them with AI models from other Slicer extensions (they are installed together with BoneReconstructionPlanner):
+- Head CT: [DentalSegmentator](https://github.com/gaudot/SlicerDentalSegmentator), an nnU-Net model run through the [NNUNet](https://github.com/KitwareMedical/SlicerNNUnet) extension. It creates a "Mandible" segment (the lower teeth and the mandibular canal are added to it) and an "Upper Skull" segment (the upper teeth are added to it).
+- Leg/s CT: [FennecSeg](https://github.com/pycadd/SlicerFennecSeg) (limbs28 model, the default) or [MOOSE](https://github.com/mprires/SlicerMOOSE) (clin_ct_peripheral_bones model). Both create a "Left Fibula" and a "Right Fibula" segment. The other bones the model finds are kept, hidden, in the same segmentation.
+
+After the AI model, a post-processing script refines the bone segments (it closes small gaps, fills holes and adjusts the borders to the cortical bone) so they are ready for the virtual surgical plan.
+
+1. Click the search icon on the left of the module selector and write 'BoneReconstructionPlanner'. Click "Switch to module".
+2. On the "CTs" section, select the "Head CT" and the "Leg/s CT".
+3. On the "AI" section (if you don't see it go to "Settings" section and activate it), click "Install AI segmentation tools". You only need to do this once: it installs the Python packages the AI models need (PyTorch, nnU-Net, MOOSE and FennecSeg) and downloads the DentalSegmentator model. It can take a long time and download several gigabytes, and you may be asked to confirm the PyTorch installation. If it fails, close Slicer completely, open it again and click the button again. When the installation succeeds the button is disabled and the run buttons are enabled.
+5. Optionally, change the "Cortical bone value" of each CT (default 500). The post-processing script grows the bone segments into the neighbouring voxels brighter than this value and, on the legs, trims the darker ones at the border. Lower it if the segmented cortex is thinner than in the CT; raise it if the segment leaks into soft tissue. Also, you can choose the "Legs AI model": FennecSeg (default, its model of about 72 MB is downloaded on its first run) or MOOSE.
+6. Click "Run head segmentation", "Run legs segmentation" or "Run head and legs segmentation". Each one takes a few minutes on a regular computer (less with an NVIDIA GPU). It cannot be cancelled once started, and Slicer may not respond while it runs.
+7. On the "Mandible Reconstruction Planning" section, you can select the segmentation where the results are saved on the mandibular and fibula segmentation selectors. **All the segments of a selected segmentation are replaced by the AI results.** If no segmentation is selected, a new one is created ("HeadSegmentation" or "LegsSegmentation") and selected for you.
+8. Select the "Mandible" segment on the mandibular segment selector, and the fibula of the donor leg ("Left Fibula" or "Right Fibula") on the fibula segment selector.
+9. Review both segments slice by slice and correct them as explained in steps 3 to 7 of the [manual segmentation](#segmentation-preparation-for-virtual-surgical-planning) (scissors, islands, Wrap Solidify) if needed. Then continue with the [Virtual Surgical Planning](#virtual-surgical-planning).
+
+If the AI segmentation fails or gives a poor result, please [open an issue](https://github.com/SlicerIGT/SlicerBoneReconstructionPlanner/issues/new) describing the CT (slice thickness, field of view) so we can improve it.
 
 ## Virtual Surgical Planning
 

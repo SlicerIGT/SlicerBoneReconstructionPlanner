@@ -8,6 +8,7 @@ from slicer.util import VTKObservationMixin
 from BRPLib.helperFunctions import *
 from BRPLib.guiWidgets import *
 from BRPLib.MOOSEHelper import *
+from BRPLib.FennecSegHelper import *
 from BRPLib.DentalSegmentatorHelper import *
 from BRPLib.VSPAnimation import VirtualSurgicalPlanAnimation
 import json
@@ -425,6 +426,12 @@ slicer.THREE_D_PRINTABLE_OBJECT_COLOR = [243/255, 149/255, 42/255] # orange
 
 slicer.FIBULA_SEGMENTS_MEASUREMENT_MODES = ["center2center", "proximal2proximal", "distal2distal"]
 
+# AI models of the legs segmentation (items of legsSegmentationAIModelComboBox) -> [extension name, module name]
+LEGS_SEGMENTATION_AI_MODEL_EXTENSION_AND_MODULE_NAMES = {
+  "FennecSeg": ["FennecSeg", "fennecseg"],
+  "MOOSE": ["SlicerMOOSE", "moose"],
+}
+
 TEXT_LABEL_OVERLAP_EPSILON = 0.3 # mm, overlap of text labels into the guide boxes so boolean operations are robust
 
 BIGGER_MITER_BOX_DISTANCE_TO_FIBULA_STEP = 0.5 # mm, the bigger miter boxes move away from the fibula in steps of this size till their bottom face does not touch it
@@ -754,6 +761,14 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.ui.booleanOperationsBackendComboBox.setItemData(
           i, "Not installed, the next installed backend is used instead", qt.Qt.ToolTipRole)
 
+    # legsSegmentationAIModelComboBox
+    for i in range(self.ui.legsSegmentationAIModelComboBox.count):
+      legsSegmentationAIModel = self.ui.legsSegmentationAIModelComboBox.itemText(i)
+      extensionName, moduleName = LEGS_SEGMENTATION_AI_MODEL_EXTENSION_AND_MODULE_NAMES[legsSegmentationAIModel]
+      if not hasattr(slicer.modules, moduleName):
+        self.ui.legsSegmentationAIModelComboBox.setItemData(
+          i, f"Not installed, install the {extensionName} extension", qt.Qt.ToolTipRole)
+
     # Connections
 
     # These connections ensure that we update parameter node when scene is closed
@@ -786,6 +801,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
 
     self.ui.headCTCorticalBoneThresholdSlider.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.legsCTCorticalBoneThresholdSlider.valueChanged.connect(self.updateParameterNodeFromGUI)
+    self.ui.legsSegmentationAIModelComboBox.textActivated.connect(self.updateParameterNodeFromGUI)
 
     self.ui.initialSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
     self.ui.betweenSpinBox.valueChanged.connect(self.updateParameterNodeFromGUI)
@@ -937,20 +953,24 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     """
     Run head segmentation
     """
-    self.logic.runHeadSegmentation()
+    with slicer.util.tryWithErrorDisplay("Head segmentation failed.", waitCursor=True):
+      self.logic.runHeadSegmentation()
 
   def onRunLegsSegmentationButton(self):
     """
     Run legs segmentation
     """
-    self.logic.runLegsSegmentation()
+    with slicer.util.tryWithErrorDisplay("Legs segmentation failed.", waitCursor=True):
+      self.logic.runLegsSegmentation()
 
   def onRunHeadAndLegsSegmentationButton(self):
     """
     Run head and legs segmentations
     """
-    self.logic.runHeadSegmentation()
-    self.logic.runLegsSegmentation()
+    with slicer.util.tryWithErrorDisplay("Head segmentation failed.", waitCursor=True):
+      self.logic.runHeadSegmentation()
+    with slicer.util.tryWithErrorDisplay("Legs segmentation failed.", waitCursor=True):
+      self.logic.runLegsSegmentation()
 
   def updateMiterBoxes(self, caller=None, event=None):
     """
@@ -1666,6 +1686,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.legsCTCorticalBoneThresholdSlider.enabled = self._parameterNode.GetNodeReference("legsCT") is not None
     self.ui.headCTCorticalBoneThresholdSlider.value = float(self._parameterNode.GetParameter("headCTCorticalBoneThreshold"))
     self.ui.legsCTCorticalBoneThresholdSlider.value = float(self._parameterNode.GetParameter("legsCTCorticalBoneThreshold"))
+    self.ui.legsSegmentationAIModelComboBox.currentText = self._parameterNode.GetParameter("legsSegmentationAIModel")
 
     # Update node selectors
     self.ui.headCTSelector.setCurrentNode(self._parameterNode.GetNodeReference("headCT"))
@@ -2116,6 +2137,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
 
     self._parameterNode.SetParameter("headCTCorticalBoneThreshold", str(self.ui.headCTCorticalBoneThresholdSlider.value))
     self._parameterNode.SetParameter("legsCTCorticalBoneThreshold", str(self.ui.legsCTCorticalBoneThresholdSlider.value))
+    self._parameterNode.SetParameter("legsSegmentationAIModel", self.ui.legsSegmentationAIModelComboBox.currentText)
+    self.logic.overwriteParameter("legsSegmentationAIModel")
 
     self._parameterNode.SetParameter("initialSpace_mm", str(self.ui.initialSpinBox.value))
     self._parameterNode.SetParameter("additionalBetweenSpaceOfFibulaPlanes_mm", str(self.ui.betweenSpinBox.value))
@@ -3988,6 +4011,9 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       mooseHelper = MOOSEHelper()
       mooseHelper.installAIDependenciesIfNeeded()
 
+      fennecSegHelper = FennecSegHelper()
+      fennecSegHelper.installAIDependenciesIfNeeded()
+
       dentalSegmentatorAIModelDir = os.path.join(os.path.dirname(__file__), 'Resources/ML')
       dentalSegmentatorHelper = DentalSegmentatorHelper(
         dentalSegmentatorAIModelDir
@@ -4023,15 +4049,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       int(float(parameterNode.GetParameter("headCTCorticalBoneThreshold")))
     )
 
-    # add ProgressDialog from helperFunctions below with all needed parameters
-    progressDialog = slicer.util.createProgressDialog(
-      windowTitle = "Running AI Workflow", 
-      labelText = "Processing...", 
-      value = 0, 
-      maximum = 100
-    )
-    dentalSegmentatorHelper.doFullAIWorkflow()
-    progressDialog.close()
+    self.doFullAIWorkflowWithProgressDialog(dentalSegmentatorHelper)
     
     mandibularSegmentation = dentalSegmentatorHelper.getSegmentationNode()
     print("mandibularSegmentationName " + mandibularSegmentation.GetName())
@@ -4041,28 +4059,38 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     parameterNode = self.getParameterNode()
     legsVolume = parameterNode.GetNodeReference("legsCT")
     fibulaSegmentation = parameterNode.GetNodeReference("fibulaSegmentation")
-    
-    mooseHelper = MOOSEHelper()
-    mooseHelper.setVolumeNode(legsVolume)
-    mooseHelper.setSegmentationNode(fibulaSegmentation)
-    mooseHelper.setParameter(
-      "legsCTCorticalBoneThreshold", 
+    legsSegmentationAIModel = parameterNode.GetParameter("legsSegmentationAIModel")
+
+    # FennecSeg and MOOSE give the same bones, the post-processing script is the same
+    if legsSegmentationAIModel == "FennecSeg":
+      legsSegmentationHelper = FennecSegHelper()
+    else:
+      legsSegmentationHelper = MOOSEHelper()
+    legsSegmentationHelper.setVolumeNode(legsVolume)
+    legsSegmentationHelper.setSegmentationNode(fibulaSegmentation)
+    legsSegmentationHelper.setParameter(
+      "legsCTCorticalBoneThreshold",
       int(float(parameterNode.GetParameter("legsCTCorticalBoneThreshold")))
     )
 
-    # add ProgressDialog from helperFunctions below with all needed parameters
-    progressDialog = slicer.util.createProgressDialog(
-      windowTitle = "Running AI Workflow", 
-      labelText = "Processing...", 
-      value = 0, 
-      maximum = 100
-    )
-    mooseHelper.doFullAIWorkflow()
-    progressDialog.close()
-    
-    legsAISegmentation = mooseHelper.getSegmentationNode()
+    self.doFullAIWorkflowWithProgressDialog(legsSegmentationHelper)
+
+    legsAISegmentation = legsSegmentationHelper.getSegmentationNode()
     print("legsAISegmentationName " + legsAISegmentation.GetName())
     parameterNode.SetNodeReferenceID("fibulaSegmentation", legsAISegmentation.GetID())
+
+  def doFullAIWorkflowWithProgressDialog(self, aiSegmentationHelper):
+    """
+    Run the AI segmentation and its post-processing with the same progress dialog for every AI tool
+    (DentalSegmentator, MOOSE or FennecSeg), the messages of the AI tool are shown on it
+    """
+    aiSegmentationProgressDialog = AISegmentationProgressDialog(aiSegmentationHelper.AI_TOOL_NAME)
+    aiSegmentationHelper.setProgressCallback(aiSegmentationProgressDialog.showMessage)
+    try:
+      aiSegmentationHelper.doFullAIWorkflow()
+    finally:
+      aiSegmentationHelper.setProgressCallback(None)
+      aiSegmentationProgressDialog.close()
 
   def addCutPlane(self):
     parameterNode = self.getParameterNode()
@@ -8851,12 +8879,14 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     # Keep in sync with EXTENSION_DEPENDS in CMakeLists.txt
     moduleNameOfExtensionDict = {
       "SlicerMOOSE": "moose",
+      "FennecSeg": "fennecseg",
       "NNUNet": "slicernnunet",
       "DentalSegmentator": "dentalsegmentator",
     }
-    # What BRPLib/MOOSEHelper.py and BRPLib/DentalSegmentatorHelper.py call
+    # What BRPLib/MOOSEHelper.py, BRPLib/FennecSegHelper.py and BRPLib/DentalSegmentatorHelper.py call
     attributeNamesOfPythonModuleDict = {
       "MOOSE": ["DependencyManager", "MOOSELogic"],
+      "FennecSeg": ["FennecSegLogic"],
       "SlicerNNUNetLib": ["InstallLogic", "Parameter", "SegmentationLogic"],
       "DentalSegmentatorLib": ["PythonDependencyChecker"],
     }
