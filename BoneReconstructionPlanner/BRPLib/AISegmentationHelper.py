@@ -62,6 +62,19 @@ class AISegmentationHelper:
                 f'Select "auto" or "cpu" as the device of {self.AI_TOOL_NAME} in the AI section and try again.'
             )
 
+    def showSegmentationAndAllItsSegments(self):
+        """
+        The Segment Editor effects of the post-processing ask the user to show the selected segment if it, or its
+        segmentation, is hidden (a box on top of the progress dialog) and skip their step if the user cancels, so
+        everything is shown before them. setVisibleSegments hides the segments that are not of interest at the end
+        """
+        segmentationNode = self.getSegmentationNode()
+        # for the Segment Editor effects a segmentation without display node is hidden
+        segmentationNode.CreateDefaultDisplayNodes()
+        segmentationDisplayNode = segmentationNode.GetDisplayNode()
+        segmentationDisplayNode.SetVisibility(True)
+        segmentationDisplayNode.SetAllSegmentsVisibility(True)
+
     def setProgressCallback(self, progressCallback):
         self.progressCallback = progressCallback
 

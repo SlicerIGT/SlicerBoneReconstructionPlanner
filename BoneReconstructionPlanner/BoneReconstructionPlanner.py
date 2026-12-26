@@ -9048,6 +9048,116 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     dentalSegmentatorHelper.setDevice("auto")
     self.assertIn(dentalSegmentatorHelper.getDeviceForNNUNet(), ["cuda", "mps", "cpu"])
 
+  def test_AISegmentationPostProcessingOfHiddenSegmentation(self):
+    """CDash test that the post-processing of the AI segmentations (the one of DentalSegmentator, and the one FennecSeg and MOOSE share)
+    runs whole and without asking the user when the selected segmentation and its segments are hidden: its Segment Editor effects
+    ask to show a hidden segment and skip their step on Cancel. The AI tools are not run, a synthetic CT and AI result are used.
+    The setting it changes is restored at the end, so it can also be run with the user's settings (e.g. "Reload and Test").
+    """
+    self.section_EnterBRP()
+    self.section_GetWidget()
+    self.section_GetLogic()
+
+    # the user can choose to not be asked again, then the effects would not ask during the test either
+    settings = qt.QSettings()
+    confirmEditHiddenSegmentSettingName = "Segmentations/ConfirmEditHiddenSegment"
+    confirmEditHiddenSegmentSettingWasSaved = settings.contains(confirmEditHiddenSegmentSettingName)
+    confirmEditHiddenSegmentSettingValue = settings.value(confirmEditHiddenSegmentSettingName)
+    settings.remove(confirmEditHiddenSegmentSettingName)
+
+    # the boxes are cancelled (as the user could do), so the test does not wait for an answer
+    self.textsOfInvisibleSegmentMessageBoxesList = []
+    invisibleSegmentMessageBoxesTimer = qt.QTimer()
+    invisibleSegmentMessageBoxesTimer.setInterval(100)
+    invisibleSegmentMessageBoxesTimer.timeout.connect(self.cancelInvisibleSegmentMessageBoxes)
+    invisibleSegmentMessageBoxesTimer.start()
+    try:
+      self.section_PostProcessAISegmentationOfHiddenSegmentation(
+        FennecSegHelper(),
+        segmentNamesOfAIList=["fibula left", "fibula right", "tibia left"],
+        segmentNamesShownAtTheEndList=["Left Fibula", "Right Fibula"]
+      )
+      self.section_PostProcessAISegmentationOfHiddenSegmentation(
+        DentalSegmentatorHelper(),
+        segmentNamesOfAIList=["Mandible", "Upper Skull", "Lower Teeth"],
+        segmentNamesShownAtTheEndList=["Mandible", "Upper Skull"]
+      )
+    finally:
+      invisibleSegmentMessageBoxesTimer.stop()
+      if confirmEditHiddenSegmentSettingWasSaved:
+        settings.setValue(confirmEditHiddenSegmentSettingName, confirmEditHiddenSegmentSettingValue)
+    self.delayDisplay("AISegmentationPostProcessingOfHiddenSegmentation test successful")
+
+  def cancelInvisibleSegmentMessageBoxes(self):
+    """
+    The box a Segment Editor effect shows before editing a hidden segment
+    """
+    for widget in slicer.app.topLevelWidgets():
+      if widget.visible and widget.windowTitle == "Operate on invisible segment?":
+        self.textsOfInvisibleSegmentMessageBoxesList.append(widget.text)
+        widget.button(qt.QMessageBox.Cancel).click()
+
+  def section_PostProcessAISegmentationOfHiddenSegmentation(self, aiSegmentationHelper, segmentNamesOfAIList, segmentNamesShownAtTheEndList):
+    slicer.mrmlScene.Clear()
+    # 60 mm of air with three bone cylinders along the z axis, the cylinders found by the AI are thinner,
+    # so the post-processing grows them up to the bone
+    numberOfVoxelsPerAxis = 60
+    k, j, i = np.mgrid[0:numberOfVoxelsPerAxis, 0:numberOfVoxelsPerAxis, 0:numberOfVoxelsPerAxis]
+    voxelsOfCTArray = np.full(k.shape, -1000, dtype=np.int16)
+    labelsOfAIArray = np.zeros(k.shape, dtype=np.uint8)
+    for labelValue, (centerI, centerJ) in enumerate([(18, 18), (42, 18), (30, 42)], start=1):
+      squaredDistanceToCylinderAxisArray = (i - centerI)**2 + (j - centerJ)**2
+      voxelsOfCTArray[(squaredDistanceToCylinderAxisArray <= 6**2) & (k > 5) & (k < 55)] = 1200
+      labelsOfAIArray[(squaredDistanceToCylinderAxisArray <= 3**2) & (k > 8) & (k < 52)] = labelValue
+    ctVolumeNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLScalarVolumeNode", "syntheticCT")
+    slicer.util.updateVolumeFromArray(ctVolumeNode, voxelsOfCTArray)
+
+    # the segmentation selected on BRP, hidden by the user
+    selectedSegmentationNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentationNode", "selectedSegmentation")
+    selectedSegmentationNode.CreateDefaultDisplayNodes()
+    selectedSegmentationNode.SetReferenceImageGeometryParameterFromVolumeNode(ctVolumeNode)
+    selectedSegmentationNode.GetSegmentation().AddEmptySegment("", "segment of the user")
+    selectedSegmentationNode.GetDisplayNode().SetVisibility(False)
+
+    def putSegmentsOfAIOnSelectedSegmentationAndHideThem():
+      labelsOfAINode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLabelMapVolumeNode", "labelsOfAI")
+      slicer.util.updateVolumeFromArray(labelsOfAINode, labelsOfAIArray)
+      selectedSegmentation = selectedSegmentationNode.GetSegmentation()
+      selectedSegmentation.RemoveAllSegments()
+      slicer.modules.segmentations.logic().ImportLabelmapToSegmentationNode(labelsOfAINode, selectedSegmentationNode)
+      slicer.mrmlScene.RemoveNode(labelsOfAINode)
+      for segmentIndex, segmentName in enumerate(segmentNamesOfAIList):
+        selectedSegmentation.GetNthSegment(segmentIndex).SetName(segmentName)
+      selectedSegmentationNode.GetDisplayNode().SetAllSegmentsVisibility(False)
+
+    aiSegmentationHelper.setVolumeNode(ctVolumeNode)
+    aiSegmentationHelper.setSegmentationNode(selectedSegmentationNode)
+    aiSegmentationHelper.raiseErrorIfAIToolIsNotInstalled = lambda: None
+    aiSegmentationHelper.raiseErrorIfSelectedDeviceIsNotAvailable = lambda: None
+    aiSegmentationHelper.runSegmentationAI = putSegmentsOfAIOnSelectedSegmentationAndHideThem
+    numberOfBoxesBefore = len(self.textsOfInvisibleSegmentMessageBoxesList)
+    self.logicBRP.doFullAIWorkflowWithProgressDialog(aiSegmentationHelper)
+
+    self.assertEqual(self.textsOfInvisibleSegmentMessageBoxesList[numberOfBoxesBefore:], [], aiSegmentationHelper.AI_TOOL_NAME)
+    resultSegmentationNode = aiSegmentationHelper.getSegmentationNode()
+    self.assertIs(resultSegmentationNode, selectedSegmentationNode)
+    resultSegmentationDisplayNode = resultSegmentationNode.GetDisplayNode()
+    self.assertTrue(resultSegmentationDisplayNode.GetVisibility(), aiSegmentationHelper.AI_TOOL_NAME)
+    resultSegmentation = resultSegmentationNode.GetSegmentation()
+    shownSegmentNamesList = [
+      resultSegmentation.GetNthSegment(segmentIndex).GetName()
+      for segmentIndex in range(resultSegmentation.GetNumberOfSegments())
+      if resultSegmentationDisplayNode.GetSegmentVisibility(resultSegmentation.GetNthSegmentID(segmentIndex))
+    ]
+    self.assertEqual(shownSegmentNamesList, segmentNamesShownAtTheEndList)
+    # every step ran: the first bone grew from the AI result up to the bone of the CT
+    firstBoneSegmentID = resultSegmentation.GetSegmentIdBySegmentName(segmentNamesShownAtTheEndList[0])
+    numberOfVoxelsOfFirstBone = np.count_nonzero(
+      slicer.util.arrayFromSegmentBinaryLabelmap(resultSegmentationNode, firstBoneSegmentID, ctVolumeNode)
+    )
+    numberOfVoxelsOfFirstBoneOfAI = np.count_nonzero(labelsOfAIArray == 1)
+    self.assertGreater(numberOfVoxelsOfFirstBone, 2*numberOfVoxelsOfFirstBoneOfAI, aiSegmentationHelper.AI_TOOL_NAME)
+
   def test_TelemetryReminderWeightedCounter(self):
     """CDash test of the reminder to allow anonymous usage statistics for BRP: the weighted counter of BRP functions,
     allowing the statistics on the Telemetry settings and the reminder message box (it is not shown).

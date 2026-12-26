@@ -33,6 +33,8 @@ class DentalSegmentatorHelper(AISegmentationHelper):
         self.raiseErrorIfAIToolIsNotInstalled()
         self.raiseErrorIfSelectedDeviceIsNotAvailable()
         self.runSegmentationAI()
+        # the selected segmentation can be hidden
+        self.showSegmentationAndAllItsSegments()
         self.optimizeSegmentation()
         self.showProgressMessage("Post-processing: creating the 3D models...")
         self.setVisibleSegments(

@@ -69,6 +69,8 @@ class MOOSEHelper(AISegmentationHelper):
         self.raiseErrorIfSelectedDeviceIsNotAvailable()
         self.runSegmentationAI()
         self.renameSegments(self.segmentNamesRenameDict)
+        # the selected segmentation can be hidden
+        self.showSegmentationAndAllItsSegments()
         self.optimizeSegmentation()
         self.showProgressMessage("Post-processing: creating the 3D models...")
         self.setVisibleSegments(self.segmentsNamesOfInterest)
