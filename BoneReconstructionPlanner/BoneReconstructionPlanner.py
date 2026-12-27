@@ -10992,7 +10992,10 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       fibulaLine.SetNthControlPointPosition(0, draggedFibulaLineStartPoint)
       fibulaLine.SetNthControlPointPosition(1, fibulaLinePoints[1])
       # the fibula line is centered when the user stops dragging its point
-      fibulaLine.InvokeEvent(slicer.vtkMRMLMarkupsNode.PointEndInteractionEvent)
+      # (only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
+      with slicer.util.RenderBlocker():
+        fibulaLine.InvokeEvent(slicer.vtkMRMLMarkupsNode.PointEndInteractionEvent)
+        slicer.app.processEvents()
       slicer.app.processEvents()
       centeredFibulaLinePointsDict[fibulaNormalizationTransformChecked] = np.array(
         [fibulaLine.GetNthControlPointPosition(i) for i in range(2)]
@@ -11262,11 +11265,14 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     ]
 
     # the miter boxes are created as soon as the line has its two points
+    # (only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
     miterBoxDirectionLine = self.logicBRP.getMiterBoxDirectionLine()
-    for point in miterBoxDirectionLinePoints:
-      miterBoxDirectionLine.AddControlPoint(*point)
-    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-    interactionNode.SwitchToViewTransformMode()
+    with slicer.util.RenderBlocker():
+      for point in miterBoxDirectionLinePoints:
+        miterBoxDirectionLine.AddControlPoint(*point)
+      interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+      interactionNode.SwitchToViewTransformMode()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertEqual(
@@ -11586,11 +11592,13 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     self.assertFalse(np.allclose(slicer.util.arrayFromTransformMatrix(fibulaNormalizationTransform), np.eye(4)))
 
     # rebuild the miter boxes as the user does, the last rebuild has the former slot width
+    # (only the results are rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
     miterBoxSlotWidth = self.widgetBRP.ui.miterBoxSlotWidthSpinBox.value
-    self.widgetBRP.ui.miterBoxSlotWidthSpinBox.value = miterBoxSlotWidth + 0.5
-    slicer.app.processEvents()
-    self.widgetBRP.ui.miterBoxSlotWidthSpinBox.value = miterBoxSlotWidth
-    slicer.app.processEvents()
+    for slotWidth in [miterBoxSlotWidth + 0.5, miterBoxSlotWidth]:
+      with slicer.util.RenderBlocker():
+        self.widgetBRP.ui.miterBoxSlotWidthSpinBox.value = slotWidth
+        slicer.app.processEvents()
+      slicer.app.processEvents()
     self.assertParameterNodeHasParameterValues({
       "miterBoxSlotWidth_mm": str(miterBoxSlotWidth),
     })
@@ -11712,7 +11720,10 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     numberOfModelsBeforeGeneration = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLModelNode")
     slicer.app.processEvents()
-    self.widgetBRP.ui.generateFibulaGuidebaseButton.click()
+    # only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes
+    with slicer.util.RenderBlocker():
+      self.widgetBRP.ui.generateFibulaGuidebaseButton.click()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     # the model chosen by the user is kept untouched and the generated guide base is added and selected instead
@@ -11763,7 +11774,10 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     numberOfModelsBeforeGeneration = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLModelNode")
 
     slicer.app.processEvents()
-    self.widgetBRP.ui.generateFibulaGuidebaseButton.click()
+    # only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes
+    with slicer.util.RenderBlocker():
+      self.widgetBRP.ui.generateFibulaGuidebaseButton.click()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     fibulaSurgicalGuideBaseModel = parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel")
@@ -11811,10 +11825,13 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     self.assertEqual(fibulaFiducialList.GetTransformNodeID(), fibulaSurgicalGuideBaseModel.GetTransformNodeID())
 
     # a cylinder perpendicular to the guide base is created for each point
-    for point in fibulaScrewHolesPoints:
-      fibulaFiducialList.AddControlPoint(*point)
-    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-    interactionNode.SwitchToViewTransformMode()
+    # (only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
+    with slicer.util.RenderBlocker():
+      for point in fibulaScrewHolesPoints:
+        fibulaFiducialList.AddControlPoint(*point)
+      interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+      interactionNode.SwitchToViewTransformMode()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertEqual(
@@ -12002,7 +12019,10 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     })
 
     slicer.app.processEvents()
-    self.widgetBRP.ui.createSawBoxesFromFirstAndLastMandiblePlanesButton.click()
+    # only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes
+    with slicer.util.RenderBlocker():
+      self.widgetBRP.ui.createSawBoxesFromFirstAndLastMandiblePlanesButton.click()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertParameterNodeHasParameterValues({
@@ -12422,14 +12442,17 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     # the guide bases cover the mandible surface inside each closed curve, guide base thickness thick
     #   and guide base margin away from the bone, and their rims follow the curves
+    # (only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
     leftSideMandibleGuideBaseCurve = self.logicBRP.getLeftSideMandibleGuideBaseCurve()
-    for point in leftSideMandibleGuideBaseCurvePoints:
-      leftSideMandibleGuideBaseCurve.AddControlPoint(*point)
     rightSideMandibleGuideBaseCurve = self.logicBRP.getRightSideMandibleGuideBaseCurve()
-    for point in rightSideMandibleGuideBaseCurvePoints:
-      rightSideMandibleGuideBaseCurve.AddControlPoint(*point)
-    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-    interactionNode.SwitchToViewTransformMode()
+    with slicer.util.RenderBlocker():
+      for point in leftSideMandibleGuideBaseCurvePoints:
+        leftSideMandibleGuideBaseCurve.AddControlPoint(*point)
+      for point in rightSideMandibleGuideBaseCurvePoints:
+        rightSideMandibleGuideBaseCurve.AddControlPoint(*point)
+      interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+      interactionNode.SwitchToViewTransformMode()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertEqual(
@@ -12484,8 +12507,11 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
         self.widgetBRP.ui.mandibleGuideBasesDomainComboBox.currentText = mandibleGuideBasesDomain
         # the guide bases are updated when the timer started by the combobox times out
         self.assertTrue(self.logicBRP.updateMandibleGuideBasesTimer.isActive())
-        while self.logicBRP.updateMandibleGuideBasesTimer.isActive():
-          slicer.app.processEvents()
+        # only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes
+        with slicer.util.RenderBlocker():
+          while self.logicBRP.updateMandibleGuideBasesTimer.isActive():
+            slicer.app.processEvents()
+        slicer.app.processEvents()
       self.assertEqual(parameterNode.GetParameter("mandibleGuideBasesDomain"), mandibleGuideBasesDomain)
 
       for modelReferenceRole, (expectedVolume, expectedArea, expectedBounds) in expectedGuideBasesByDomain[mandibleGuideBasesDomain].items():
@@ -12564,10 +12590,13 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     # a cylinder perpendicular to the mandible is created for each point
     mandibleFiducialList = self.logicBRP.getMandibleFiducials()
-    for point in mandibleScrewHolesPoints:
-      mandibleFiducialList.AddControlPoint(*point)
-    interactionNode = slicer.app.applicationLogic().GetInteractionNode()
-    interactionNode.SwitchToViewTransformMode()
+    # (only the result is rendered, see updateVirtualSurgicalPlanWithButtonAndCheckMandiblePlanes)
+    with slicer.util.RenderBlocker():
+      for point in mandibleScrewHolesPoints:
+        mandibleFiducialList.AddControlPoint(*point)
+      interactionNode = slicer.app.applicationLogic().GetInteractionNode()
+      interactionNode.SwitchToViewTransformMode()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertEqual(
@@ -13384,7 +13413,11 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     ]
 
     slicer.app.processEvents()
-    self.widgetBRP.ui.generateFibulaPlanesFibulaBonePiecesAndTransformThemToMandibleButton.click()
+    # The views are rendered once with the result. Otherwise they are rendered hundreds of times with the partial results
+    # of the update, that is most of the time of the test on computers without GPU (e.g. some of the CDash ones)
+    with slicer.util.RenderBlocker():
+      self.widgetBRP.ui.generateFibulaPlanesFibulaBonePiecesAndTransformThemToMandibleButton.click()
+      slicer.app.processEvents()
     slicer.app.processEvents()
 
     self.assertParameterNodeHasParameterValues({
