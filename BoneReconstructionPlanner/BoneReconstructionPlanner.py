@@ -1032,23 +1032,28 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     """
     if callData.GetClassName() == 'vtkMRMLMarkupsPlaneNode':
       if callData.GetAttribute("isMandibularPlane") == 'True':
-        if len(self.logic.mandiblePlaneObserversAndNodeIDList) > 0:
-          for i in range(len(self.logic.mandiblePlaneObserversAndNodeIDList)):
-            if self.logic.mandiblePlaneObserversAndNodeIDList[i][1] == callData.GetID():
-              observerIndex = i
+        # a plane whose placement was cancelled has no observer yet and is not part of the plan
+        observerIndex = None
+        for i in range(len(self.logic.mandiblePlaneObserversAndNodeIDList)):
+          if self.logic.mandiblePlaneObserversAndNodeIDList[i][1] == callData.GetID():
+            observerIndex = i
+        if observerIndex is not None:
           callData.RemoveObserver(self.logic.mandiblePlaneObserversAndNodeIDList.pop(observerIndex)[0])
-        self.logic.onPlaneModifiedSetTimer(None,None)
+        if callData.GetIsPlaneValid():
+          self.logic.onPlaneModifiedSetTimer(None,None)
       if callData.GetAttribute("isSawBoxPlane") == 'True':
-        if len(self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList) > 0:
-          for i in range(len(self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList)):
-            if self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList[i][1] == callData.GetID():
-              observerIndex = i
+        observerIndex = None
+        for i in range(len(self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList)):
+          if self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList[i][1] == callData.GetID():
+            observerIndex = i
+        if observerIndex is not None:
           callData.RemoveObserver(self.logic.sawBoxPlaneObserversPlaneNodeIDAndTransformIDList.pop(observerIndex)[0])
       if callData.GetAttribute("isDentalImplantPlane") == 'True':
-        if len(self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList) > 0:
-          for i in range(len(self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList)):
-            if self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList[i][1] == callData.GetID():
-              observerIndex = i
+        observerIndex = None
+        for i in range(len(self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList)):
+          if self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList[i][1] == callData.GetID():
+            observerIndex = i
+        if observerIndex is not None:
           callData.RemoveObserver(self.logic.dentalImplantPlaneObserversPlaneNodeIDAndTransformIDList.pop(observerIndex)[0])
     
     if callData.GetClassName() == 'vtkMRMLMarkupsLineNode':
