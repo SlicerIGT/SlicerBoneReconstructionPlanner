@@ -13094,7 +13094,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     # parameters of TestPlanBRP, except the bone models centroids, the informative text and the processing flags
     self.assertParameterNodeHasParameterValues({
       "additionalBetweenSpaceOfFibulaPlanes_mm": "1.5",
-      "AISegmentations": "False",
+      "AISegmentations": "True",
       "biggerMiterBoxDistanceToFibula_mm": "1.5",
       "biggerSawBoxDistanceToMandible_mm": "3.0",
       "booleanOperationsBackend": "kigumi",
