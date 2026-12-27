@@ -1376,8 +1376,12 @@ def getSegmentIDWithName(segmentName, segmentationNode):
 # scriptedEffect.parameterSetNode() before any guard, and by then the backing
 # C++ qSlicerSegmentEditorScriptedEffect is already destroyed, raising
 # "Exception ignored in __del__ ... destroyed qSlicerSegmentEditorScriptedEffect".
-# Reusing one persistent widget means those effects are never destroyed, so the
-# faulty __del__ never runs. See https://github.com/Slicer/Slicer/issues/7392
+# Reusing one persistent widget means those effects are not destroyed while Slicer
+# is in use, so the faulty __del__ does not run.
+# See https://github.com/Slicer/Slicer/issues/7392
+# The widget has to be released when Slicer quits, because its
+# vtkSlicerSegmentEditorLogic holds a reference to the scene: otherwise the scene
+# leaks and Slicer exits with an error if VTK was built with vtkDebugLeaks
 _reusableSegmentEditorWidget = None
 
 def _getReusableSegmentEditorWidget():
@@ -1386,7 +1390,12 @@ def _getReusableSegmentEditorWidget():
     widget = slicer.qMRMLSegmentEditorWidget()
     widget.setMRMLScene(slicer.mrmlScene)
     _reusableSegmentEditorWidget = widget
+    slicer.app.connect("aboutToQuit()", releaseReusableSegmentEditorWidget)
   return _reusableSegmentEditorWidget
+
+def releaseReusableSegmentEditorWidget():
+  global _reusableSegmentEditorWidget
+  _reusableSegmentEditorWidget = None
 
 def rasterizeClosedSurfaceOnIsotropicGrid(surfacePolyData, origin, spacing, dims):
   # axis-aligned (identity-direction) fine geometry in RAS, as an
@@ -1979,8 +1988,8 @@ def createHollowWithMargin(
   # own qMRMLSegmentEditorWidget (not the module's shared GUI editor) so that
   # deleting the temporary nodes below cannot crash Slicer by pulling them out
   # from under the live GUI editor, and so the user's editor state is left
-  # untouched. The widget is created once and cached for the session (never
-  # destroyed) to avoid the AutoComplete-effect __del__ crash described in
+  # untouched. The widget is created once and cached for the session (only
+  # destroyed when Slicer quits) to avoid the AutoComplete-effect __del__ crash described in
   # _getReusableSegmentEditorWidget.
   segmentEditorWidget = _getReusableSegmentEditorWidget()
   segmentEditorNode = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSegmentEditorNode")
