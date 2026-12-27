@@ -77,6 +77,10 @@ if(BUILD_TESTING)
   slicer_add_python_unittest(SCRIPT ${MODULE_NAME}.py
     SLICER_ARGS --additional-module-paths ${_dependency_module_paths}
     )
+  # The dashboards stop each test after 600s, that is not enough for the full workflow on the slowest build machines
+  # (old CPU, software rendering), which may also have to download the sample data (1GB).
+  # So give this test twice that time, a test that hangs is still stopped.
+  set_tests_properties(py_${MODULE_NAME} PROPERTIES TIMEOUT 1200)
 
   # Additional build-time testing
   add_subdirectory(Testing)
