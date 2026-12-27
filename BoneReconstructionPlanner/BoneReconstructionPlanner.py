@@ -40,6 +40,9 @@ See the whole project in <a href="https://github.com/SlicerIGT/SlicerBoneReconst
 Mauro I. Dominguez developed this module for his final project of engineering studies ​at FCEIA-UNR under the supervision and advice of PhD. Andras Lasso at PerkLab, and the clinical inputs of Dr. Manjula Herath.
 """
 
+    # Avoid a crash at exit on Linux if python-gdcm is installed
+    makePythonGDCMUseItsOwnSymbols()
+
     # Additional initialization step after application startup is complete
     slicer.app.connect("startupCompleted()", registerSampleData)
     slicer.app.connect("startupCompleted()", addBRPLayout)
@@ -8968,6 +8971,36 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
         if attributeOwner is None:
           missingAttributesList.append(f"{pythonModuleName}.{attributeName}")
     return missingAttributesList
+
+  def test_PythonGDCMUsesItsOwnSymbols(self):
+    """CDash test that checks python-gdcm (installed by MOOSE) does not use the GDCM libraries of Slicer on Linux,
+    because that makes Slicer crash at exit. If python-gdcm is not installed only its loader is checked.
+    """
+    if not hasattr(os, "RTLD_DEEPBIND"):
+      self.skipTest("Only Linux mixes the GDCM symbols of python-gdcm and Slicer")
+
+    import importlib.machinery
+    import importlib.metadata
+    import importlib.util
+    import tempfile
+
+    findersList = [
+      finder for finder in sys.meta_path if type(finder).__name__ == "GDCMFinderWithItsOwnSymbols"
+    ]
+    self.assertEqual(len(findersList), 1)
+    with tempfile.TemporaryDirectory() as folderPath:
+      # An empty file is enough because the library is found but not loaded
+      libraryPath = os.path.join(folderPath, "_gdcmswig" + importlib.machinery.EXTENSION_SUFFIXES[0])
+      open(libraryPath, "w").close()
+      spec = findersList[0].find_spec("_gdcm._gdcmswig", [folderPath])
+      self.assertEqual(type(spec.loader).__name__, "GDCMLoaderWithItsOwnSymbols")
+      self.assertEqual(spec.origin, libraryPath)
+
+    if importlib.util.find_spec("gdcm") is not None:
+      import gdcm
+      # If it uses the libraries of Slicer it returns the version of the GDCM of ITK
+      self.assertEqual(gdcm.Version.GetVersion(), importlib.metadata.version("python-gdcm"))
+    self.delayDisplay("PythonGDCMUsesItsOwnSymbols test successful")
 
   def test_AIModelsDeviceComboBoxes(self):
     """CDash test of the device (hardware) selected for each AI model: the device comboboxes, the selected device

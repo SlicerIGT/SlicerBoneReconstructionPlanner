@@ -5,6 +5,43 @@
 from __main__ import vtk, slicer, qt
 import numpy as np
 import logging
+import os
+import sys
+from importlib.machinery import ExtensionFileLoader, PathFinder
+
+# MOOSE installs python-gdcm (through dicom2nifti) and "import pydicom" imports it. Its GDCM libraries have the same
+# symbols as the GDCM libraries of Slicer (from ITK). On Linux they use the symbols of the libraries that were loaded
+# first, the ones of Slicer, so some static objects are destroyed twice and Slicer crashes at exit with
+# "double free or corruption". RTLD_DEEPBIND makes the libraries of python-gdcm use their own symbols.
+# It does not exist on Windows and macOS, where each library already uses its own symbols
+class GDCMLoaderWithItsOwnSymbols(ExtensionFileLoader):
+  def create_module(self, spec):
+    originalFlags = sys.getdlopenflags()
+    sys.setdlopenflags(originalFlags | os.RTLD_DEEPBIND)
+    try:
+      return super().create_module(spec)
+    finally:
+      sys.setdlopenflags(originalFlags)
+
+class GDCMFinderWithItsOwnSymbols:
+  def find_spec(self, fullname, path=None, target=None):
+    if fullname != "_gdcm._gdcmswig":
+      return None
+    spec = PathFinder.find_spec(fullname, path, target)
+    if spec is not None and isinstance(spec.loader, ExtensionFileLoader):
+      spec.loader = GDCMLoaderWithItsOwnSymbols(spec.loader.name, spec.loader.path)
+    return spec
+
+def makePythonGDCMUseItsOwnSymbols():
+  # It has to be called before gdcm is imported
+  if not hasattr(os, "RTLD_DEEPBIND"):
+    return
+  # The class is compared by name because reloading the module creates it again
+  isFinderAlreadyAdded = any(
+    type(finder).__name__ == GDCMFinderWithItsOwnSymbols.__name__ for finder in sys.meta_path
+  )
+  if not isFinderAlreadyAdded:
+    sys.meta_path.insert(0, GDCMFinderWithItsOwnSymbols())
 
 def getIntersectionBetweenModelAnd1Plane(modelNode,planeNode,intersectionModel):
   plane = vtk.vtkPlane()
