@@ -4,6 +4,7 @@
 
 from __main__ import vtk, slicer, qt
 import numpy as np
+import functools
 import logging
 import os
 import sys
@@ -613,30 +614,26 @@ def getIntersectionPointsOfEachModelByMode(intersectionA,intersectionB,measureme
 
   intersectionAPoints = slicer.util.arrayFromModelPoints(intersectionA)
   intersectionBPoints = slicer.util.arrayFromModelPoints(intersectionB)
-  intersectionAtoBSimilarVectors = []
-  for i in range(len(intersectionAPoints)):
-    pointOfA = intersectionAPoints[i]
-    intersectionAtoBVectorsArray = []
-    for j in range(len(intersectionBPoints)):
-      pointOfB = intersectionBPoints[j]
-      directionVector = pointOfB-pointOfA
-      directionNorm = np.linalg.norm(directionVector)
-      directionVector = directionVector/directionNorm
-      directionSimilarity = np.dot(directionLine,directionVector)
-      intersectionAtoBVectorsArray.append(
-        [directionSimilarity,directionNorm,pointOfA,pointOfB]
-      )
-    # save most similar points to vector
-    intersectionAtoBVectorsArray.sort(key=lambda x: x[0],reverse=True)
-    intersectionAtoBSimilarVectors.append(intersectionAtoBVectorsArray[0])
-  
-  # sort by norm
-  intersectionAtoBSimilarVectors.sort(key=lambda x: x[1],reverse=False)
-  
+
+  # vectors from each point of A (rows) to each point of B (columns)
+  vectorsFromAToB = intersectionBPoints[np.newaxis,:,:] - intersectionAPoints[:,np.newaxis,:]
+  distancesFromAToB = np.linalg.norm(vectorsFromAToB, axis=2)
+  directionSimilarities = (vectorsFromAToB/distancesFromAToB[:,:,np.newaxis]) @ directionLine
+
+  # match each point of A with the point of B in the direction most similar to the line, the first one if there are ties
+  matchedPointsOfBIndices = np.argmax(directionSimilarities, axis=1)
+  matchedPointsDistances = distancesFromAToB[np.arange(len(intersectionAPoints)), matchedPointsOfBIndices]
+
   if measurementMode == "proximal2proximal":
-    return intersectionAtoBSimilarVectors[0][2], intersectionAtoBSimilarVectors[0][3]
+    # the first pair with the minimum distance
+    pointOfAIndex = np.argmin(matchedPointsDistances)
   elif measurementMode == "distal2distal":
-    return intersectionAtoBSimilarVectors[-1][2], intersectionAtoBSimilarVectors[-1][3]
+    # the last pair with the maximum distance
+    pointOfAIndex = len(matchedPointsDistances) - 1 - np.argmax(matchedPointsDistances[::-1])
+  else:
+    return None
+
+  return intersectionAPoints[pointOfAIndex], intersectionBPoints[matchedPointsOfBIndices[pointOfAIndex]]
   
 class combineModelsRobustLogic:
   """
@@ -1179,6 +1176,16 @@ def getItem(dataNode):
   shNode = slicer.mrmlScene.GetSubjectHierarchyNode()
   nodeItemID = shNode.GetItemByDataNode(dataNode)
   return nodeItemID
+
+# decorator to render the views once with the result of a method, instead of at almost every scene change it makes.
+# Do not use it on methods that show dialogs, the views would not be updated until the dialogs are closed
+def renderOnlyTheResultOfMethod(method):
+  @functools.wraps(method)
+  def wrapper(*args, **kwargs):
+    # the rendering is resumed even if the method raises an exception
+    with slicer.util.RenderBlocker():
+      return method(*args, **kwargs)
+  return wrapper
 
 # decorator to update the GUI before and after running a method
 def updateGUI(method):
