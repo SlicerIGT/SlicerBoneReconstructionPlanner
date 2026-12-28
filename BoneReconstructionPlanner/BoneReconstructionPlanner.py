@@ -9295,7 +9295,13 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       def savePlanToFile(self):
         return "saved"
     ws(counterSettingName, 0)
-    self.assertEqual(logicWithDecoratedSavePlanToFile().savePlanToFile(), "saved")
+    # no plan is saved, so the usage event of the decorator (a signal of slicer.app) must not reach the Telemetry extension
+    wasBlockingSignals = slicer.app.blockSignals(True)
+    try:
+      returnedValue = logicWithDecoratedSavePlanToFile().savePlanToFile()
+    finally:
+      slicer.app.blockSignals(wasBlockingSignals)
+    self.assertEqual(returnedValue, "saved")
     self.assertEqual(brpTelemetryReminderLogic.getFunctionsWeightedCounter(), 7)
 
     # tests can't answer dialogs, so in testing mode the reminder is never scheduled
