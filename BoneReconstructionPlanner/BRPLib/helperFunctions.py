@@ -924,7 +924,7 @@ class brpTelemetryReminderLogic:
     messageBox.setWindowTitle("Help Bone Reconstruction Planner")
     messageBox.setIcon(qt.QMessageBox.Question)
     messageText = (
-      "Provide BoneReconstructionPlanner anonymous usage statistics? No PHI is collected.\n\n"
+      "Support BoneReconstructionPlanner, allow anonymous usage statistics? No PHI is collected.\n\n"
       "You can change this later in the Telemetry module."
     )
     messageBox.setText(messageText)
