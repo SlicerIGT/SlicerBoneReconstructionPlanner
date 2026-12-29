@@ -7,6 +7,7 @@ set(MODULE_PYTHON_SCRIPTS
   BRPLib/guiWidgets.py
   BRPLib/helperFunctions.py
   BRPLib/AISegmentationHelper.py
+  BRPLib/LegsAISegmentationHelper.py
   BRPLib/MOOSEHelper.py
   BRPLib/FennecSegHelper.py
   BRPLib/DentalSegmentatorHelper.py

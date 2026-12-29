@@ -5,13 +5,13 @@ from pathlib import Path
 import qt
 import slicer
 
-from BRPLib.MOOSEHelper import MOOSEHelper, bone_names
+from BRPLib.LegsAISegmentationHelper import LegsAISegmentationHelper, bone_names
 
 
-class FennecSegHelper(MOOSEHelper):
+class FennecSegHelper(LegsAISegmentationHelper):
     """
     Legs segmentation with the limbs28 model of FennecSeg (FennecSeg extension). Its labels are the ones of
-    the MOOSE peripheral bones model, so the post-processing of MOOSEHelper is reused.
+    the MOOSE peripheral bones model, so both share the post-processing of LegsAISegmentationHelper.
     """
     def __init__(self):
         super().__init__()

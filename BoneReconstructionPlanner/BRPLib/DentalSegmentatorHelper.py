@@ -202,7 +202,7 @@ class DentalSegmentatorHelper(AISegmentationHelper):
                 "Please check the logs for potential errors and contact the library maintainers."
             )
         
-    def stopSegmentationAI():
+    def stopSegmentationAI(self):
         print("Not possible to stop the AI segmentation once started because it runs on SlicerPython")
 
     def optimizeSegmentation(
