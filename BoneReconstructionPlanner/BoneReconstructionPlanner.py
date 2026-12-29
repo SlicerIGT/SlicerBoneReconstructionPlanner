@@ -818,6 +818,7 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self.ui.vesselsSegmentSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.updateParameterNodeFromGUI)
     self.ui.vesselsSegmentSelector.connect("currentSegmentChanged(QString)", self.updateParameterNodeFromGUI)
     self.ui.fibulaSurgicalGuideBaseSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.updateParameterNodeFromGUI)
+    self.ui.fibulaSurgicalGuideBaseSelector.connect("nodeAboutToBeRemoved(vtkMRMLNode*)", self.onFibulaSurgicalGuideBaseAboutToBeRemoved)
     self.ui.scalarVolumeSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.updateParameterNodeFromGUI)
     self.ui.mandibleSurgicalGuideBaseSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.updateParameterNodeFromGUI)
     self.ui.dentalImplantFiducialListSelector.connect("currentNodeChanged(vtkMRMLNode*)", self.updateParameterNodeFromGUI)
@@ -2165,7 +2166,10 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     self._parameterNode.SetParameter("fibulaSegment", self.ui.fibulaSegmentSelector.currentSegmentID())
     self._parameterNode.SetNodeReferenceID("vesselsSegmentation", self.ui.vesselsSegmentSelector.currentNodeID())
     self._parameterNode.SetParameter("vesselsSegment", self.ui.vesselsSegmentSelector.currentSegmentID())
+    previousFibulaSurgicalGuideBaseModel = self._parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel")
     self._parameterNode.SetNodeReferenceID("fibulaSurgicalGuideBaseModel", self.ui.fibulaSurgicalGuideBaseSelector.currentNodeID)
+    if self.ui.fibulaSurgicalGuideBaseSelector.currentNode() is not previousFibulaSurgicalGuideBaseModel:
+      self.logic.updateFibulaNormalizationTransformOfFibulaSurgicalGuideBase(previousFibulaSurgicalGuideBaseModel)
     self._parameterNode.SetNodeReferenceID("mandibleSurgicalGuideBaseModel", self.ui.mandibleSurgicalGuideBaseSelector.currentNodeID)
     self._parameterNode.SetNodeReferenceID("dentalImplantsFiducialList", self.ui.dentalImplantFiducialListSelector.currentNodeID)
     #self._parameterNode.SetNodeReferenceID("selectedDentalImplantCylinderModel", self.ui.dentalImplantCylinderSelector.currentNodeID)
@@ -2495,6 +2499,14 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     Callback function to decrease the intercondylar beam size
     """
     self.logic.interCondylarBeamSizeChange(positive = False)
+
+  def onFibulaSurgicalGuideBaseAboutToBeRemoved(self, node):
+    """
+    When the current node is removed the selector selects a neighboring model, which would become the fibula
+    guide base and get the fibula normalization without being chosen by the user. Select "None" instead
+    """
+    if (node is not None) and (node == self.ui.fibulaSurgicalGuideBaseSelector.currentNode()):
+      self.ui.fibulaSurgicalGuideBaseSelector.setCurrentNode(None)
 
   def onFibulaNormalizationTransformButton(self,checked):
     """
@@ -7027,6 +7039,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       previousFibulaSurgicalGuideBaseModel.GetAttribute("isGeneratedFibulaSurgicalGuideBase") == "True"
     ):
       slicer.mrmlScene.RemoveNode(previousFibulaSurgicalGuideBaseModel)
+      previousFibulaSurgicalGuideBaseModel = None
 
     modelsLogic = slicer.modules.models.logic()
     fibulaSurgicalGuideBaseModel = modelsLogic.AddModel(calculateNormals(clipper.GetOutput()))
@@ -7041,6 +7054,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     slicer.mrmlScene.RemoveNode(hollowWithMarginModel)
 
     self.updateNormalizationFibulaLineTransform(None)
+    self.updateFibulaNormalizationTransformOfFibulaSurgicalGuideBase(previousFibulaSurgicalGuideBaseModel)
   
   def createDentalImplantCylindersFiducialList(self):
     dentalImplantCylindersFiducialsListsFolder = getFolder("Dental Implants Cylinders Fiducials", reset = True)
@@ -8176,6 +8190,29 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       (currentScalarVolume.GetTransformNodeID() == fibulaNormalizationTransformNode.GetID())
     ):
       currentScalarVolume.SetAndObserveTransformNodeID("")
+
+  def updateFibulaNormalizationTransformOfFibulaSurgicalGuideBase(self, previousFibulaSurgicalGuideBaseModel):
+    """
+    The fibula normalization goes with the selected fibula guide base. The fibulaSurgicalGuideBaseModel observes the
+    fibulaNormalizationTransformNode and the model that was selected before stops observing it, unless it is still
+    part of the fibula side (e.g. the fibula model was selected as guide base)
+    """
+    parameterNode = self.getParameterNode()
+    fibulaSurgicalGuideBaseModel = parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel")
+    fibulaNormalizationTransformNode = parameterNode.GetNodeReference("fibulaNormalizationTransformNode")
+    if fibulaNormalizationTransformNode is None:
+      # updateNormalizationFibulaLineTransform creates it and makes the selected guide base observe it
+      return
+
+    if fibulaSurgicalGuideBaseModel is not None:
+      fibulaSurgicalGuideBaseModel.SetAndObserveTransformNodeID(fibulaNormalizationTransformNode.GetID())
+
+    if (
+      (previousFibulaSurgicalGuideBaseModel is not None) and
+      (previousFibulaSurgicalGuideBaseModel.GetTransformNodeID() == fibulaNormalizationTransformNode.GetID()) and
+      (previousFibulaSurgicalGuideBaseModel not in self.getNodesLinkedToFibula())
+    ):
+      previousFibulaSurgicalGuideBaseModel.SetAndObserveTransformNodeID("")
 
   def updateNormalizationFibulaLineTransform(self, fibulaNormalizationTransformChecked):
     parameterNode = self.getParameterNode()
@@ -9794,6 +9831,7 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     self.section_CreateMiterBoxes()
     self.section_RebuildMiterBoxesWithFibulaNormalizationAndVerifyTheyDoNotMove()
     self.section_TurnOnFibulaNormalizationToMakeTheFibulaSurgicalGuideWithIt()
+    self.section_SelectFibulaGuideBasesAndVerifyOnlyTheSelectedOneHasTheFibulaNormalization()
     self.section_GenerateFibulaGuideBaseWithAModelChosenByTheUserAndVerifyItIsKept()
     self.section_GenerateFibulaGuideBase()
     self.section_AddFibulaScrewHoles()
@@ -11727,6 +11765,74 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
 
     self.delayDisplay("TurnOffFibulaNormalizationAfterMakingTheFibulaSurgicalGuide test successful")
 
+  def section_SelectFibulaGuideBasesAndVerifyOnlyTheSelectedOneHasTheFibulaNormalization(self):
+    """
+    The model selected as fibula guide base is shown with the fibula normalization like the rest of the fibula side,
+    and the model that was selected before goes back to its own position
+    """
+    self.delayDisplay("Starting the SelectFibulaGuideBasesAndVerifyOnlyTheSelectedOneHasTheFibulaNormalization test")
+
+    parameterNode = self.logicBRP.getParameterNode()
+    fibulaSurgicalGuideBaseSelector = self.widgetBRP.ui.fibulaSurgicalGuideBaseSelector
+    fibulaNormalizationTransform = parameterNode.GetNodeReference("fibulaNormalizationTransformNode")
+    self.assertIsNotNone(fibulaNormalizationTransform)
+    self.assertIsNone(parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel"))
+
+    userModelsList = []
+    for i in range(2):
+      sphereSource = vtk.vtkSphereSource()
+      sphereSource.Update()
+      userModel = slicer.modules.models.logic().AddModel(sphereSource.GetOutput())
+      userModel.SetName("userFibulaSurgicalGuideBaseModel%d" % i)
+      userModelsList.append(userModel)
+    firstUserModel, secondUserModel = userModelsList
+
+    def selectFibulaSurgicalGuideBase(model):
+      slicer.app.processEvents()
+      fibulaSurgicalGuideBaseSelector.setCurrentNode(model)
+      slicer.app.processEvents()
+      self.assertEqual(parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel"), model)
+
+    selectFibulaSurgicalGuideBase(firstUserModel)
+    self.assertEqual(firstUserModel.GetParentTransformNode(), fibulaNormalizationTransform)
+    self.assertIsNone(secondUserModel.GetParentTransformNode())
+
+    selectFibulaSurgicalGuideBase(secondUserModel)
+    self.assertEqual(secondUserModel.GetParentTransformNode(), fibulaNormalizationTransform)
+    self.assertIsNone(firstUserModel.GetParentTransformNode())
+
+    # the fibula model keeps the normalization after it is not selected anymore, it is part of the fibula side
+    fibulaModel = parameterNode.GetNodeReference("fibulaModelNode")
+    selectFibulaSurgicalGuideBase(fibulaModel)
+    self.assertEqual(fibulaModel.GetParentTransformNode(), fibulaNormalizationTransform)
+    self.assertIsNone(secondUserModel.GetParentTransformNode())
+    selectFibulaSurgicalGuideBase(firstUserModel)
+    self.assertEqual(fibulaModel.GetParentTransformNode(), fibulaNormalizationTransform)
+    self.assertEqual(firstUserModel.GetParentTransformNode(), fibulaNormalizationTransform)
+
+    # only the fibula normalization is removed, not a transform that the user set to the selected model
+    userTransform = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLLinearTransformNode", "userTransform")
+    firstUserModel.SetAndObserveTransformNodeID(userTransform.GetID())
+    selectFibulaSurgicalGuideBase(secondUserModel)
+    self.assertEqual(firstUserModel.GetParentTransformNode(), userTransform)
+
+    selectFibulaSurgicalGuideBase(None)
+    self.assertIsNone(secondUserModel.GetParentTransformNode())
+
+    # deleting the selected model does not select another one
+    selectFibulaSurgicalGuideBase(secondUserModel)
+    slicer.mrmlScene.RemoveNode(secondUserModel)
+    slicer.app.processEvents()
+    self.assertIsNone(fibulaSurgicalGuideBaseSelector.currentNode())
+    self.assertIsNone(parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel"))
+    self.assertEqual(firstUserModel.GetParentTransformNode(), userTransform)
+
+    slicer.mrmlScene.RemoveNode(firstUserModel)
+    slicer.mrmlScene.RemoveNode(userTransform)
+    slicer.app.processEvents()
+
+    self.delayDisplay("SelectFibulaGuideBasesAndVerifyOnlyTheSelectedOneHasTheFibulaNormalization test successful")
+
   def section_GenerateFibulaGuideBaseWithAModelChosenByTheUserAndVerifyItIsKept(self):
     """
     The fibula guide base selector accepts any model (e.g. a guide base the user edited elsewhere and loaded back),
@@ -11773,6 +11879,12 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       generatedFibulaSurgicalGuideBaseModel.GetID(),
       self.widgetBRP.ui.fibulaSurgicalGuideBaseSelector.currentNodeID
     )
+    # the fibula normalization goes with the selected guide base
+    self.assertEqual(
+      generatedFibulaSurgicalGuideBaseModel.GetParentTransformNode(),
+      parameterNode.GetNodeReference("fibulaNormalizationTransformNode")
+    )
+    self.assertIsNone(userFibulaSurgicalGuideBaseModel.GetParentTransformNode())
 
     # the user model is not part of the plan, section_GenerateFibulaGuideBase replaces the generated guide base
     slicer.mrmlScene.RemoveNode(userFibulaSurgicalGuideBaseModel)
@@ -11799,6 +11911,8 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     previousFibulaSurgicalGuideBaseModel = parameterNode.GetNodeReference("fibulaSurgicalGuideBaseModel")
     self.assertIsNotNone(previousFibulaSurgicalGuideBaseModel)
     self.assertEqual(previousFibulaSurgicalGuideBaseModel.GetAttribute("isGeneratedFibulaSurgicalGuideBase"), "True")
+    # the selector would select this model when the previous guide base is deleted because it is next to it
+    modelNextToPreviousGuideBase = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLModelNode", "modelNextToPreviousGuideBase")
     numberOfModelsBeforeGeneration = slicer.mrmlScene.GetNumberOfNodesByClass("vtkMRMLModelNode")
 
     slicer.app.processEvents()
@@ -11817,6 +11931,9 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
       fibulaSurgicalGuideBaseModel.GetID(),
       self.widgetBRP.ui.fibulaSurgicalGuideBaseSelector.currentNodeID
     )
+    # deleting the previous guide base does not give the fibula normalization to another model
+    self.assertIsNone(modelNextToPreviousGuideBase.GetParentTransformNode())
+    slicer.mrmlScene.RemoveNode(modelNextToPreviousGuideBase)
     self.assertNodeIsInsideFolder(fibulaSurgicalGuideBaseModel, "BoneReconstructionPlanner")
 
     # fibulaSurgicalGuideBaseModel of TestPlanBRP
