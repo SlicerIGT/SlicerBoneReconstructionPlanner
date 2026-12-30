@@ -13,10 +13,11 @@ class FennecSegHelper(LegsAISegmentationHelper):
     Legs segmentation with the limbs28 model of FennecSeg (FennecSeg extension). Its labels are the ones of
     the MOOSE peripheral bones model, so both share the post-processing of LegsAISegmentationHelper.
     """
-    def __init__(self):
+    def __init__(self, fennecSegAIModelDir = ""):
         super().__init__()
         self.AI_TOOL_NAME = "FennecSeg"
         self.AI_MODEL_NAME = "limbs28"
+        self.FENNECSEG_AI_MODEL_DIR = fennecSegAIModelDir or qt.QStandardPaths.writableLocation(qt.QStandardPaths.AppDataLocation) + "/FennecSegAIModel/"
         # FennecSeg names the segments with spaces instead of underscores, e.g. "fibula left"
         self.segmentNamesRenameDict = {
             boneName.replace("_", " "): newBoneName for boneName, newBoneName in bone_names.items()
@@ -69,9 +70,13 @@ class FennecSegHelper(LegsAISegmentationHelper):
         so the runner script of FennecSeg is started here in a QProcess, like nnUNet does for DentalSegmentator
         """
         from FennecSeg import FennecSegLogic
-        fennecSegProcess = qt.QProcess()
         # the environment Slicer was started with, like slicer.util.launchConsoleProcess does
-        fennecSegProcess.setProcessEnvironment(slicer.app.startupEnvironment())
+        processEnvironment = slicer.app.startupEnvironment()
+        # FennecSeg downloads the AI model with the Hugging Face library, on the first run, to this folder
+        qt.QDir().mkpath(self.FENNECSEG_AI_MODEL_DIR)
+        processEnvironment.insert("HF_HUB_CACHE", self.FENNECSEG_AI_MODEL_DIR)
+        fennecSegProcess = qt.QProcess()
+        fennecSegProcess.setProcessEnvironment(processEnvironment)
         fennecSegProcess.setProcessChannelMode(qt.QProcess.MergedChannels)
         fennecSegProcess.start(
             shutil.which("PythonSlicer"),

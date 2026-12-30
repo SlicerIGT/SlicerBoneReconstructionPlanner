@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>508</width>
-    <height>4038</height>
+    <height>4095</height>
    </rect>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
@@ -198,37 +198,6 @@
         </property>
         <layout class="QVBoxLayout" name="verticalLayout_22">
          <item>
-          <widget class="QPushButton" name="runHeadSegmentationButton">
-           <property name="toolTip">
-            <string>Run DentalSegmentator and post-processing script</string>
-           </property>
-           <property name="text">
-            <string>Run head segmentation</string>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QPushButton" name="runLegsSegmentationButton">
-           <property name="toolTip">
-            <string>Run the selected legs AI model and post-processing script</string>
-           </property>
-           <property name="text">
-            <string>Run legs segmentation</string>
-           </property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QPushButton" name="runHeadAndLegsSegmentationButton">
-           <property name="toolTip">
-            <string>Run both head and leg segmentation</string>
-           </property>
-           <property name="text">
-            <string>Run head and
-legs segmentation</string>
-           </property>
-          </widget>
-         </item>
-         <item>
           <widget class="QGroupBox" name="groupBox">
            <property name="title">
             <string>Cortical bone value</string>
@@ -365,6 +334,37 @@ cpu: slower.</string>
              </widget>
             </item>
            </layout>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="runLegsSegmentationButton">
+           <property name="toolTip">
+            <string>Run the selected legs AI model and post-processing script</string>
+           </property>
+           <property name="text">
+            <string>Run legs segmentation</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="runHeadSegmentationButton">
+           <property name="toolTip">
+            <string>Run DentalSegmentator and post-processing script</string>
+           </property>
+           <property name="text">
+            <string>Run head segmentation</string>
+           </property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="runHeadAndLegsSegmentationButton">
+           <property name="toolTip">
+            <string>Run both head and leg segmentation</string>
+           </property>
+           <property name="text">
+            <string>Run head and
+legs segmentation</string>
+           </property>
           </widget>
          </item>
         </layout>

@@ -958,6 +958,8 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
     Install Head and Legs segmentation
     """
     self.logic.installAISegmentations()
+    # enable the run buttons if everything was installed
+    self.updateGUIFromParameterNode()
 
   def onLightingModeComboBoxTextActivated(self, lightingMode):
     """
@@ -994,12 +996,22 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
 
   def onRunHeadAndLegsSegmentationButton(self):
     """
-    Run head and legs segmentations
+    Run head and legs segmentations. If the head segmentation fails the legs are segmented anyway,
+    the errors are shown together at the end so the user does not have to close a box between them
     """
-    with slicer.util.tryWithErrorDisplay("Head segmentation failed.", waitCursor=True):
-      self.logic.runHeadSegmentation()
-    with slicer.util.tryWithErrorDisplay("Legs segmentation failed.", waitCursor=True):
-      self.logic.runLegsSegmentation()
+    with slicer.util.tryWithErrorDisplay(waitCursor=True):
+      errorMessagesList = []
+      for segmentationName, runSegmentation in [
+        ["Head", self.logic.runHeadSegmentation],
+        ["Legs", self.logic.runLegsSegmentation]
+      ]:
+        try:
+          runSegmentation()
+        except Exception as e:
+          logging.error(traceback.format_exc())
+          errorMessagesList.append(f"{segmentationName} segmentation failed.\n\n{e}")
+      if len(errorMessagesList) > 0:
+        raise RuntimeError("\n\n".join(errorMessagesList))
 
   def updateMiterBoxes(self, caller=None, event=None):
     """
@@ -1705,8 +1717,9 @@ class BoneReconstructionPlannerWidget(ScriptedLoadableModuleWidget, VTKObservati
         self.logic.setRedSliceForModelsDisplayNodes()
         self.logic.setRedSliceForMarkupsDisplayNodes()
 
-    self.ui.installAISegmentationsButton.enabled = self._parameterNode.GetParameter("AISegmentationsInstalled") == "False"
-    self.ui.runAISegmentationsFrame.enabled = self._parameterNode.GetParameter("AISegmentationsInstalled") == "True"
+    areAISegmentationsInstalled = self.logic.areAISegmentationsInstalled()
+    self.ui.installAISegmentationsButton.enabled = not areAISegmentationsInstalled
+    self.ui.runAISegmentationsFrame.enabled = areAISegmentationsInstalled
     self.ui.runHeadSegmentationButton.enabled = self._parameterNode.GetNodeReference("headCT") is not None
     self.ui.runLegsSegmentationButton.enabled = self._parameterNode.GetNodeReference("legsCT") is not None
     self.ui.runHeadAndLegsSegmentationButton.enabled = (
@@ -4062,6 +4075,20 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
 
     self.updateInterCondylarBeamBox()
   
+  def areAISegmentationsInstalled(self):
+    """
+    Check if this Slicer has all the AI tools. It is checked each time (it takes a few milliseconds) and not saved on the
+    settings or on the plan, because all the Slicer versions share the settings and a plan can come from another computer
+    """
+    try:
+      return all(
+        aiSegmentationHelper.isAIToolInstalled()
+        for aiSegmentationHelper in [MOOSEHelper(), FennecSegHelper(), DentalSegmentatorHelper()]
+      )
+    except Exception:
+      # the extension of an AI tool is missing or it can't be imported, the rest of the GUI must be updated anyway
+      return False
+
   def installAISegmentations(self):
     try:
       mooseHelper = MOOSEHelper()
@@ -4070,10 +4097,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
       fennecSegHelper = FennecSegHelper()
       fennecSegHelper.installAIDependenciesIfNeeded()
 
-      dentalSegmentatorAIModelDir = os.path.join(os.path.dirname(__file__), 'Resources/ML')
-      dentalSegmentatorHelper = DentalSegmentatorHelper(
-        dentalSegmentatorAIModelDir
-      )
+      dentalSegmentatorHelper = DentalSegmentatorHelper()
       dentalSegmentatorHelper.installAIDependenciesIfNeeded()
     except Exception as e:
       logging.error("Error installing AI dependencies: " + str(e))
@@ -4083,10 +4107,6 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
           "Error installing AI dependencies", 
           "An error occurred while installing AI dependencies. Please do a complete restart of Slicer and try again."
         )
-    else:
-      parameterNode = self.getParameterNode()
-      parameterNode.SetParameter("AISegmentationsInstalled", "True")
-      self.overwriteParameter("AISegmentationsInstalled")
 
   @saveExecutedMethodWithTelemetry
   def runHeadSegmentation(self):
@@ -4094,11 +4114,7 @@ class BoneReconstructionPlannerLogic(ScriptedLoadableModuleLogic):
     headVolume = parameterNode.GetNodeReference("headCT")
     mandibularSegmentation = parameterNode.GetNodeReference("mandibularSegmentation")
     
-    dentalSegmentatorAIModelDir = os.path.join(os.path.dirname(__file__), 'Resources/ML')
-
-    dentalSegmentatorHelper = DentalSegmentatorHelper(
-      dentalSegmentatorAIModelDir
-    )
+    dentalSegmentatorHelper = DentalSegmentatorHelper()
     dentalSegmentatorHelper.setVolumeNode(headVolume)
     dentalSegmentatorHelper.setSegmentationNode(mandibularSegmentation)
     dentalSegmentatorHelper.setDevice(parameterNode.GetParameter("dentalSegmentatorDevice"))
@@ -9265,6 +9281,126 @@ class BoneReconstructionPlannerTest(ScriptedLoadableModuleTest):
     )
     numberOfVoxelsOfFirstBoneOfAI = np.count_nonzero(labelsOfAIArray == 1)
     self.assertGreater(numberOfVoxelsOfFirstBone, 2*numberOfVoxelsOfFirstBoneOfAI, aiSegmentationHelper.AI_TOOL_NAME)
+
+  def test_AISegmentationsErrors(self):
+    """CDash test of what the user can do if something of the AI segmentations is missing or fails: install the AI tools this Slicer
+    does not have, install them again if the installation of DentalSegmentator failed, and get the legs segmentation even if
+    the head segmentation failed. The AI tools are not used.
+    The setting it changes is restored at the end, so it can also be run with the user's settings (e.g. "Reload and Test").
+    """
+    self.section_EnterBRP()
+    self.section_GetWidget()
+    self.section_GetLogic()
+
+    # older BRP versions saved on the settings and on the plan that the AI tools were installed
+    parameterNode = self.logicBRP.getParameterNode()
+    settings = qt.QSettings()
+    AISegmentationsInstalledSettingName = "BoneReconstructionPlanner/AISegmentationsInstalled"
+    AISegmentationsInstalledSettingWasSaved = settings.contains(AISegmentationsInstalledSettingName)
+    AISegmentationsInstalledSettingValue = rs("AISegmentationsInstalled")
+    try:
+      ws("AISegmentationsInstalled", "True")
+      parameterNode.SetParameter("AISegmentationsInstalled", "True")
+      self.section_InstallAIToolsThisSlicerDoesNotHave()
+    finally:
+      if AISegmentationsInstalledSettingWasSaved:
+        ws("AISegmentationsInstalled", AISegmentationsInstalledSettingValue)
+      else:
+        settings.remove(AISegmentationsInstalledSettingName)
+      parameterNode.UnsetParameter("AISegmentationsInstalled")
+    self.section_InstallAISegmentationsAgainIfDentalSegmentatorWasNotInstalled()
+    self.section_RunLegsSegmentationEvenIfHeadSegmentationFails()
+    self.delayDisplay("AISegmentationsErrors test successful")
+
+  def section_InstallAIToolsThisSlicerDoesNotHave(self):
+    import itertools
+    from unittest import mock
+    missingExtensionError = ModuleNotFoundError("No module named 'MOOSE'")
+    for isMOOSEInstalled, isFennecSegInstalled, isDentalSegmentatorInstalled, areAllInstalled in [
+      [True, True, True, True],
+      [False, True, True, False],
+      [True, False, True, False],
+      [True, True, False, False],
+      [missingExtensionError, True, True, False],
+    ]:
+      testCase = f"{isMOOSEInstalled}, {isFennecSegInstalled}, {isDentalSegmentatorInstalled}"
+      with (
+        mock.patch.object(MOOSEHelper, "isAIToolInstalled", side_effect=itertools.repeat(isMOOSEInstalled)),
+        mock.patch.object(FennecSegHelper, "isAIToolInstalled", return_value=isFennecSegInstalled),
+        mock.patch.object(DentalSegmentatorHelper, "isAIToolInstalled", return_value=isDentalSegmentatorInstalled),
+      ):
+        self.widgetBRP.updateGUIFromParameterNode()
+      self.assertEqual(self.widgetBRP.ui.installAISegmentationsButton.enabled, not areAllInstalled, testCase)
+      self.assertEqual(self.widgetBRP.ui.runAISegmentationsFrame.enabled, areAllInstalled, testCase)
+
+  def section_InstallAISegmentationsAgainIfDentalSegmentatorWasNotInstalled(self):
+    from unittest import mock
+
+    # the installers used by DentalSegmentatorHelper, these fake ones install nothing
+    nnUNetLibrary = mock.MagicMock()
+    dentalSegmentatorLibrary = mock.MagicMock()
+
+    # the error box is closed (as the user would do), so the test does not wait for it
+    textsOfErrorBoxesList = []
+    def closeErrorBoxes():
+      for widget in slicer.app.topLevelWidgets():
+        if widget.visible and widget.windowTitle == "Error installing AI dependencies":
+          textsOfErrorBoxesList.append(widget.text)
+          widget.button(qt.QMessageBox.Ok).click()
+    errorBoxesTimer = qt.QTimer()
+    errorBoxesTimer.setInterval(100)
+    errorBoxesTimer.timeout.connect(closeErrorBoxes)
+    errorBoxesTimer.start()
+    try:
+      # DentalSegmentator can be used only if nnU-Net and the AI model are there, e.g. there is no AI model without internet connection.
+      # A newer AI model that was not downloaded is not an error if there is an older one
+      for nnUNetInstallerSucceeds, AIModelInstallerSucceeds, isDentalSegmentatorInstalled, isInstallationExpectedToSucceed in [
+        [False, True, False, False],
+        [True, False, False, False],
+        [True, False, True, True],
+        [True, True, True, True],
+      ]:
+        testCase = f"{nnUNetInstallerSucceeds}, {AIModelInstallerSucceeds}, {isDentalSegmentatorInstalled}"
+        nnUNetLibrary.InstallLogic.return_value.setupPythonRequirements.return_value = nnUNetInstallerSucceeds
+        dentalSegmentatorLibrary.PythonDependencyChecker.return_value.downloadWeightsIfNeeded.return_value = AIModelInstallerSucceeds
+        textsOfErrorBoxesList.clear()
+        with (
+          mock.patch.dict(sys.modules, {"SlicerNNUNetLib": nnUNetLibrary, "DentalSegmentatorLib": dentalSegmentatorLibrary}),
+          mock.patch.object(MOOSEHelper, "installAIDependenciesIfNeeded"),
+          mock.patch.object(FennecSegHelper, "installAIDependenciesIfNeeded"),
+          mock.patch.object(MOOSEHelper, "isAIToolInstalled", return_value=True),
+          mock.patch.object(FennecSegHelper, "isAIToolInstalled", return_value=True),
+          mock.patch.object(DentalSegmentatorHelper, "isAIToolInstalled", return_value=isDentalSegmentatorInstalled),
+        ):
+          self.widgetBRP.onInstallAISegmentationsButton()
+        self.assertEqual(self.widgetBRP.ui.installAISegmentationsButton.enabled, not isInstallationExpectedToSucceed, testCase)
+        self.assertEqual(self.widgetBRP.ui.runAISegmentationsFrame.enabled, isInstallationExpectedToSucceed, testCase)
+        self.assertEqual(len(textsOfErrorBoxesList), 0 if isInstallationExpectedToSucceed else 1, testCase)
+    finally:
+      errorBoxesTimer.stop()
+
+  def section_RunLegsSegmentationEvenIfHeadSegmentationFails(self):
+    from unittest import mock
+    headError = RuntimeError("DentalSegmentator found no mandible")
+    legsError = RuntimeError("FennecSeg found no fibula")
+    for errorOfHeadSegmentation, errorOfLegsSegmentation, expectedErrorMessage in [
+      [None, None, ""],
+      [headError, None, f"Head segmentation failed.\n\n{headError}"],
+      [None, legsError, f"Legs segmentation failed.\n\n{legsError}"],
+      [headError, legsError, f"Head segmentation failed.\n\n{headError}\n\nLegs segmentation failed.\n\n{legsError}"],
+    ]:
+      errorMessage = ""
+      with (
+        mock.patch.object(self.logicBRP, "runHeadSegmentation", side_effect=errorOfHeadSegmentation) as runHeadSegmentation,
+        mock.patch.object(self.logicBRP, "runLegsSegmentation", side_effect=errorOfLegsSegmentation) as runLegsSegmentation,
+      ):
+        try:
+          self.widgetBRP.onRunHeadAndLegsSegmentationButton()
+        except RuntimeError as e:
+          errorMessage = str(e)
+      runHeadSegmentation.assert_called_once()
+      runLegsSegmentation.assert_called_once()
+      self.assertEqual(errorMessage, expectedErrorMessage)
 
   def test_TelemetryReminderWeightedCounter(self):
     """CDash test of the reminder to allow anonymous usage statistics for BRP: the weighted counter of BRP functions,

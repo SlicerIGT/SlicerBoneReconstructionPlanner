@@ -10,10 +10,12 @@ from BRPLib.LegsAISegmentationHelper import LegsAISegmentationHelper, bone_names
 
 
 class MOOSEHelper(LegsAISegmentationHelper):
-    def __init__(self):
+    def __init__(self, MOOSEAIModelDir = ""):
         super().__init__()
         self.AI_TOOL_NAME = "MOOSE"
         self.AI_MODEL_NAME = "clin_ct_peripheral_bones"
+        # by default moosez saves the AI model in its Python package, so each new Slicer would download it again
+        self.MOOSE_AI_MODEL_DIR = MOOSEAIModelDir or qt.QStandardPaths.writableLocation(qt.QStandardPaths.AppDataLocation) + "/MOOSEAIModel/"
         # MOOSE names the segments with underscores, e.g. "fibula_left"
         self.segmentNamesRenameDict = bone_names
         # install dependencies if needed
@@ -102,6 +104,9 @@ class MOOSEHelper(LegsAISegmentationHelper):
             argumentsOfPythonSlicer = [mooseLogic.moosez] + argumentsOfMOOSE
         # the environment Slicer was started with, like slicer.util.launchConsoleProcess does
         processEnvironment = slicer.app.startupEnvironment()
+        # the AI model is downloaded to this folder on the first run
+        qt.QDir().mkpath(self.MOOSE_AI_MODEL_DIR)
+        processEnvironment.insert("MOOSE_MODELS_DIR", self.MOOSE_AI_MODEL_DIR)
         if self.device == "cpu":
             # moosez has no device option, it runs on the GPU whenever PyTorch sees one
             processEnvironment.insert("CUDA_VISIBLE_DEVICES", "")

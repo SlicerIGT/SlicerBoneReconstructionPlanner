@@ -10,6 +10,7 @@ class DentalSegmentatorHelper(AISegmentationHelper):
         super().__init__()
         # default values for the parameters, can be changed through code
         self.AI_TOOL_NAME = "DentalSegmentator"
+        # folder of the user, it is kept when Slicer or the extension is updated
         self.DENTAL_SEGMENTATOR_AI_MODEL_DIR = dentalSegmentatorAIModelDir or qt.QStandardPaths.writableLocation(qt.QStandardPaths.AppDataLocation) + "/DentalSegmentatorAIModel/"
         self.headCTCorticalBoneThreshold = 200
         self.islandMinimumSize = 1000 # in mm3, used in the wrapBigIslands function to determine which islands should be wrapped
@@ -63,7 +64,9 @@ class DentalSegmentatorHelper(AISegmentationHelper):
         if forceReinstall:
             NNUnetlogic._uninstallNNUnetIfNeeded()
         NNUnetlogic.progressInfo.connect(self.showProgressMessage)
-        NNUnetlogic.setupPythonRequirements()
+        # the installers of nnU-Net and of the AI model log their errors and return False instead of raising them
+        if not NNUnetlogic.setupPythonRequirements():
+            raise RuntimeError("nnU-Net was not installed, see the messages above.")
 
         modelDir = qt.QDir(self.DENTAL_SEGMENTATOR_AI_MODEL_DIR)
         if modelDir.exists() and forceReinstall:
@@ -72,6 +75,10 @@ class DentalSegmentatorHelper(AISegmentationHelper):
         destWeightFolder = Path(modelDir.absolutePath())
         deps = PythonDependencyChecker(destWeightFolder=destWeightFolder)
         deps.downloadWeightsIfNeeded(self.showProgressMessage)
+        # what it returns is not checked because it is also False if a newer AI model could not be downloaded,
+        # then the one already downloaded can still be used
+        if not self.isAIToolInstalled():
+            raise RuntimeError(f"{self.AI_TOOL_NAME} was not installed, see the messages above.")
 
     # setters
     def setVolumeNode(self, volumeNode):
